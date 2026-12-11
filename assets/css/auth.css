@@ -1,0 +1,175 @@
+/* =========================================================
+   Tela de acesso (login / aprovação)
+   O painel fica oculto até o perfil ser aprovado.
+   ========================================================= */
+
+.shell[hidden],
+.overlay[hidden],
+.auth-gate[hidden] {
+  display: none !important;
+}
+
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow-y: auto;
+  background:
+    radial-gradient(900px 620px at 12% 8%, rgba(38, 145, 108, 0.26), transparent 64%),
+    radial-gradient(760px 620px at 92% 4%, rgba(24, 112, 87, 0.24), transparent 66%),
+    rgba(3, 14, 10, 0.94);
+  backdrop-filter: blur(14px);
+}
+
+.auth-gate__card {
+  width: min(460px, 100%);
+  padding: 30px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 28px;
+  background:
+    linear-gradient(155deg, rgba(255, 255, 255, 0.075), rgba(255, 255, 255, 0.015)),
+    #071911;
+  box-shadow:
+    0 40px 100px -40px rgba(0, 0, 0, 0.95),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.auth-gate__brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 26px;
+}
+
+.auth-gate__mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  border: 1px solid rgba(110, 231, 183, 0.3);
+  border-radius: 14px;
+  background: rgba(110, 231, 183, 0.09);
+  color: var(--mint);
+}
+
+.auth-gate__mark svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.auth-gate__brand .eyebrow {
+  margin: 0 0 2px;
+  font-size: 0.66rem;
+}
+
+.auth-gate__brand-name {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.auth-gate__title {
+  margin: 0 0 10px;
+  font-size: clamp(1.75rem, 4.5vw, 2.15rem);
+  line-height: 1.08;
+}
+
+.auth-gate__lead {
+  margin: 0 0 22px;
+  color: var(--ink-soft);
+  font-size: 0.94rem;
+  line-height: 1.55;
+}
+
+.auth-gate .field {
+  margin-bottom: 14px;
+}
+
+.auth-gate .field input {
+  width: 100%;
+}
+
+.auth-gate .cloud-actions {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.auth-gate .cloud-actions .btn {
+  flex: 1 1 auto;
+}
+
+.auth-continue {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.auth-gate .cloud-note {
+  margin: 18px 0 0;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.auth-gate code {
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--mint-bright);
+  font-size: 0.86em;
+}
+
+.auth-gate__spinner {
+  width: 30px;
+  height: 30px;
+  margin: 4px auto 16px;
+  border: 3px solid rgba(110, 231, 183, 0.18);
+  border-top-color: var(--mint);
+  border-radius: 50%;
+  animation: auth-spin 0.8s linear infinite;
+}
+
+@keyframes auth-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .auth-gate {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .auth-gate__card {
+    width: 100%;
+    min-height: 100dvh;
+    margin: 0;
+    padding: 26px 22px 34px;
+    border: 0;
+    border-radius: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  .auth-gate__brand {
+    margin-bottom: 22px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-gate__spinner {
+    animation-duration: 2s;
+  }
+}

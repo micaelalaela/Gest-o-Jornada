@@ -78,6 +78,21 @@
   border-color: rgba(255, 180, 162, 0.25);
 }
 
+.log-chip {
+  color: var(--mint-bright);
+  border-color: rgba(110, 231, 183, 0.34);
+  background: rgba(29, 143, 107, 0.16);
+}
+
+.log-chip[hidden] {
+  display: none;
+}
+
+.log-chip:hover {
+  color: var(--ink);
+  border-color: var(--mint);
+}
+
 @keyframes chipSpin {
   to {
     transform: rotate(360deg);
@@ -149,6 +164,15 @@
   flex-wrap: wrap;
   gap: 7px;
   margin-top: 16px;
+}
+
+.dash-today__readonly {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 4px;
+  color: var(--faint);
+  font-size: 11px;
 }
 
 .status-pill {
@@ -472,6 +496,11 @@
   width: min(520px, 100%);
 }
 
+.sheet--logs {
+  width: min(100%, 940px);
+  padding: 24px;
+}
+
 .cloud-mark {
   display: grid;
   place-items: center;
@@ -637,5 +666,348 @@
 
   .point-head__tools {
     justify-content: flex-start;
+  }
+}
+
+/* Calendário: férias, substituição e feriados automáticos */
+.cal-day.is-vacation {
+  border-color: rgba(186, 156, 255, 0.42);
+  background: linear-gradient(145deg, rgba(150, 120, 255, 0.24), rgba(70, 50, 120, 0.2));
+  color: #f0eaff;
+}
+
+.cal-day.is-vacation:hover {
+  border-color: rgba(198, 176, 255, 0.65);
+  background: linear-gradient(145deg, rgba(160, 132, 255, 0.32), rgba(82, 60, 140, 0.24));
+}
+
+.cal-day.is-substitution {
+  border-color: rgba(126, 214, 255, 0.42);
+  background: linear-gradient(145deg, rgba(70, 170, 235, 0.22), rgba(24, 80, 120, 0.2));
+  color: #e8f7ff;
+}
+
+.cal-day.is-substitution:hover {
+  border-color: rgba(150, 226, 255, 0.65);
+  background: linear-gradient(145deg, rgba(84, 192, 255, 0.3), rgba(32, 98, 140, 0.24));
+}
+
+.cal-day.is-auto-holiday {
+  border-color: rgba(255, 211, 153, 0.28);
+  background: rgba(255, 203, 133, 0.08);
+  color: #ffe9c9;
+}
+
+.calendar-tools {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.022);
+}
+
+.calendar-tools summary {
+  cursor: pointer;
+  color: var(--mint-bright);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.calendar-tools[open] summary {
+  margin-bottom: 10px;
+}
+
+.tools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.tools-grid .btn {
+  grid-column: 1 / -1;
+}
+
+.calendar-holidays {
+  margin-top: 9px;
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.calendar-holidays strong {
+  color: var(--muted);
+}
+
+.legend-swatch--vacation {
+  border-color: rgba(186, 156, 255, 0.5);
+  background: rgba(150, 120, 255, 0.3);
+}
+
+.legend-swatch--substitution {
+  border-color: rgba(126, 214, 255, 0.5);
+  background: rgba(70, 170, 235, 0.3);
+}
+
+.person-card__badge {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  border-radius: 999px;
+  background: rgba(110, 231, 183, 0.1);
+  color: var(--mint-bright);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+/* Ajustes: membros e cargos */
+.cloud-notice {
+  margin: 10px 0 0;
+  padding: 9px 11px;
+  border: 1px solid rgba(110, 231, 183, 0.28);
+  border-radius: 10px;
+  background: rgba(110, 231, 183, 0.08);
+  color: var(--mint-bright);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.members-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+}
+
+.members-head h3 {
+  margin: 2px 0 0;
+  font-size: 16px;
+}
+
+.members-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.024);
+}
+
+.member-row.is-me {
+  border-color: rgba(110, 231, 183, 0.3);
+  background: rgba(110, 231, 183, 0.06);
+}
+
+.member-row__info {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.member-row__info strong {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member-row__info span {
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.member-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.role-select {
+  max-width: 140px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 11px;
+}
+
+.role-select:focus {
+  outline: none;
+  border-color: var(--line-mint);
+  box-shadow: 0 0 0 2px rgba(110, 231, 183, 0.16);
+}
+
+/* Log de eventos */
+.logs-toolbar {
+  display: flex;
+  gap: 8px;
+  margin: 2px 0 10px;
+}
+
+.logs-toolbar input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 11px;
+}
+
+.logs-toolbar input::placeholder {
+  color: var(--faint);
+}
+
+.logs-toolbar input:focus {
+  outline: none;
+  border-color: var(--line-mint);
+  box-shadow: 0 0 0 2px rgba(110, 231, 183, 0.16);
+}
+
+.logs-list {
+  display: grid;
+  gap: 7px;
+  max-height: min(52vh, 520px);
+  overflow: auto;
+  padding: 2px 4px 2px 0;
+  scrollbar-gutter: stable;
+}
+
+.log-row {
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.022);
+}
+
+.log-row__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+}
+
+.log-row__time {
+  color: var(--faint);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-row__action {
+  color: var(--mint-bright);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.log-row__user {
+  max-width: 280px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-row__cat {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.log-row__summary {
+  margin-top: 4px;
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.log-row__raw {
+  margin-top: 5px;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.log-row__raw summary {
+  cursor: pointer;
+}
+
+.log-row__raw pre {
+  max-height: 220px;
+  margin: 6px 0 0;
+  padding: 9px;
+  overflow: auto;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.logs-empty {
+  padding: 18px;
+  border: 1px dashed var(--line);
+  border-radius: 11px;
+  color: var(--faint);
+  font-size: 11px;
+  text-align: center;
+}
+
+@media (max-width: 620px) {
+  .tools-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .member-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .member-row__actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .role-select {
+    flex: 1;
+    max-width: none;
+  }
+}
+
+@media (max-width: 620px) {
+  .logs-toolbar {
+    flex-direction: column;
+  }
+
+  .logs-toolbar .btn {
+    width: 100%;
+  }
+
+  .log-row__cat {
+    margin-left: 0;
   }
 }

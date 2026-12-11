@@ -8,8 +8,10 @@
   <title>Gestão de Jornada</title>
   <link rel="stylesheet" href="assets/css/styles.css">
   <link rel="stylesheet" href="assets/css/panel.css">
+  <link rel="stylesheet" href="assets/css/auth.css">
   <script src="assets/js/config.js" defer></script>
   <script src="assets/js/cloud.js" defer></script>
+  <script src="assets/js/holidays.js" defer></script>
   <script src="assets/js/app.js" defer></script>
 </head>
 <body>
@@ -66,6 +68,10 @@
     <symbol id="i-lock" viewBox="0 0 24 24">
       <rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/>
       <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>
+    </symbol>
+    <symbol id="i-log" viewBox="0 0 24 24">
+      <path d="M4 6h16M4 12h16M4 18h10"/>
+      <circle cx="18" cy="18" r="2.2"/>
     </symbol>
     <symbol id="i-cloud" viewBox="0 0 24 24">
       <path d="M7.2 18.5h9.9a3.9 3.9 0 0 0 .4-7.8 5.3 5.3 0 0 0-10.2-1.2A3.9 3.9 0 0 0 7.2 18.5Z"/>
@@ -136,7 +142,114 @@
     <span class="grain"></span>
   </div>
 
-  <div class="shell">
+  <!-- Primeira tela: login / aprovação. O painel só é liberado com perfil aprovado. -->
+  <section id="authGate" class="auth-gate" aria-label="Acesso ao painel">
+    <div class="auth-gate__card">
+      <div class="auth-gate__brand">
+        <span class="auth-gate__mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3 4.8 6v5.4c0 4.4 3 8.2 7.2 9.2 4.2-1 7.2-4.8 7.2-9.2V6L12 3Z"/><path d="m9 12 2.2 2.2L15.4 10"/></svg>
+        </span>
+        <div>
+          <p class="eyebrow">Acesso restrito</p>
+          <p class="auth-gate__brand-name">Gestão de Jornada</p>
+        </div>
+      </div>
+
+      <div data-auth-view="login">
+        <h1 class="auth-gate__title">Entrar no painel</h1>
+        <p class="auth-gate__lead">
+          Apenas contas aprovadas pelo administrador entram no painel. O cargo
+          (admin, editor ou leitura) é definido depois da aprovação.
+        </p>
+
+        <form id="authForm" novalidate>
+          <label class="field" id="authNameField" hidden>
+            <span>Nome</span>
+            <input type="text" id="authName" autocomplete="name" placeholder="Seu nome completo" maxlength="80">
+          </label>
+          <label class="field">
+            <span>E-mail</span>
+            <input type="email" id="authEmail" autocomplete="username" placeholder="voce@email.com" required>
+          </label>
+          <label class="field">
+            <span>Senha</span>
+            <input type="password" id="authPassword" autocomplete="current-password" minlength="6" placeholder="Mínimo 6 caracteres" required>
+          </label>
+          <p class="form-error" id="authError" role="alert" hidden></p>
+          <p class="cloud-notice" id="authNotice" role="status" hidden></p>
+          <div class="cloud-actions">
+            <button type="submit" class="btn btn--primary" id="authSubmit">Entrar</button>
+            <button type="button" class="btn btn--ghost" id="authToggle">Criar conta</button>
+            <button type="button" class="btn btn--ghost btn--sm" id="authResend" hidden>
+              Reenviar confirmação
+            </button>
+          </div>
+        </form>
+          <button type="button" class="btn btn--ghost btn--sm auth-continue" id="authContinue" hidden>
+            Continuar
+          </button>
+        <p class="cloud-note">
+          Ao criar a conta, você nasce em <strong>aguardando aprovação</strong>. O
+          administrador precisa definir seu cargo antes de o painel abrir.
+        </p>
+      </div>
+
+      <div data-auth-view="pending" hidden>
+        <h1 class="auth-gate__title">Aguardando aprovação</h1>
+        <p class="auth-gate__lead">
+          Sua conta existe, mas o administrador ainda não definiu seu cargo.
+          Enquanto isso, o painel permanece fechado.
+        </p>
+        <dl class="info-list info-list--compact">
+          <div class="info-row">
+            <dt>Conta</dt>
+            <dd id="authAccountEmail">—</dd>
+          </div>
+          <div class="info-row">
+            <dt>Status</dt>
+            <dd>Aguardando aprovação</dd>
+          </div>
+        </dl>
+        <div class="cloud-actions">
+          <button type="button" class="btn btn--primary" id="authRefresh">
+            Já foi aprovado? Atualizar
+          </button>
+          <button type="button" class="btn btn--ghost" id="authSignOutGate">Sair</button>
+        </div>
+      </div>
+
+      <div data-auth-view="error" hidden>
+        <h1 class="auth-gate__title">Não foi possível verificar a aprovação</h1>
+        <p class="auth-gate__lead">
+          O servidor não respondeu ou a sessão expirou. Confirme sua conexão e
+          tente novamente; o painel não abre sem essa verificação.
+        </p>
+        <div class="cloud-actions">
+          <button type="button" class="btn btn--primary" id="authRetry">Tentar novamente</button>
+          <button type="button" class="btn btn--ghost" id="authSignOutError">Sair</button>
+        </div>
+      </div>
+
+      <div data-auth-view="config" hidden>
+        <h1 class="auth-gate__title">Banco não configurado</h1>
+        <p class="auth-gate__lead">
+          O painel não foi apontado para um projeto Supabase. Preencha o
+          <code>config.js</code> com o URL e a chave anônima do projeto (ou use
+          o deploy do GitHub Actions, que gera esse arquivo a partir dos secrets).
+        </p>
+        <p class="cloud-note">
+          Sem banco configurado não há login, aprovação nem sincronização.
+        </p>
+      </div>
+
+      <div data-auth-view="loading" hidden>
+        <div class="auth-gate__spinner" aria-hidden="true"></div>
+        <p class="auth-gate__lead">Carregando sua aprovação...</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="shell" id="appShell" hidden>
     <div class="masthead__banner">
       <img src="Banner-Spaten.png.webp" alt="Spaten München" width="1921" height="535">
     </div>
@@ -144,6 +257,10 @@
     <div class="topbar">
       <span class="topbar__right">
         <span class="topbar__date" id="todayShort"></span>
+        <button type="button" class="cloud-chip log-chip" id="logsButton" hidden title="Log de eventos" aria-label="Log de eventos">
+          <svg class="icon" aria-hidden="true"><use href="#i-log"/></svg>
+          <span>Log</span>
+        </button>
         <button type="button" class="cloud-chip" id="cloudChip" aria-label="Abrir ajustes de sincronização">
           <svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg>
           <span id="cloudChipText">Local</span>
@@ -308,6 +425,10 @@
       <div id="cloudAuthBox">
         <form id="cloudForm" class="cloud-form" novalidate>
           <label class="field">
+            <span>Nome</span>
+            <input type="text" id="cloudName" autocomplete="name" placeholder="Nome (ao criar a conta)">
+          </label>
+          <label class="field">
             <span>E-mail</span>
             <input type="email" id="cloudEmail" autocomplete="username" placeholder="voce@email.com" required>
           </label>
@@ -316,9 +437,13 @@
             <input type="password" id="cloudPassword" autocomplete="current-password" minlength="6" placeholder="Mínimo 6 caracteres" required>
           </label>
           <p class="form-error" id="cloudError" role="alert" hidden></p>
-          <div class="cloud-actions">
+        <p class="cloud-notice" id="cloudNotice" role="status" hidden></p>
+        <div class="cloud-actions">
             <button type="submit" class="btn btn--primary" id="cloudSignIn">Entrar</button>
             <button type="button" class="btn btn--ghost" id="cloudSignUp">Criar conta</button>
+            <button type="button" class="btn btn--ghost btn--sm" id="cloudResend" hidden>
+              Reenviar e-mail de confirmação
+            </button>
           </div>
         </form>
         <p class="cloud-note">
@@ -338,6 +463,7 @@
             <dd id="cloudLastSync">—</dd>
           </div>
         </dl>
+        <p class="cloud-notice" id="pendingNotice" role="status" hidden></p>
         <div class="cloud-actions">
           <button type="button" class="btn btn--primary" id="cloudSyncNow">
             <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
@@ -345,6 +471,22 @@
           </button>
           <button type="button" class="btn btn--ghost" id="cloudSignOut">Sair da conta</button>
         </div>
+      </div>
+
+      <div id="membersBox" hidden>
+        <div class="members-head">
+          <div>
+            <p class="eyebrow">Permissões</p>
+            <h3>Membros e cargos</h3>
+          </div>
+          <button type="button" class="btn btn--ghost btn--sm" id="membersRefresh">Atualizar</button>
+        </div>
+        <p class="cloud-note" id="membersHint">
+          O cargo define o que a conta pode fazer neste painel. Contas novas nascem
+          em <strong>aguardando aprovação</strong>; o admin define admin, editor ou
+          leitura. Editor cria e edita registros; leitura consulta sem alterar.
+        </p>
+        <div id="membersList" class="members-list"></div>
       </div>
 
       <div class="cloud-backup">
@@ -362,6 +504,30 @@
           <input type="file" id="importInput" accept="application/json,.json" hidden>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Log de eventos (somente administrador) -->
+  <div class="overlay" id="logsOverlay" hidden>
+    <div class="modal sheet sheet--logs" role="dialog" aria-modal="true" aria-labelledby="logsTitle">
+      <button class="icon-btn sheet__close" type="button" data-close="logs" aria-label="Fechar log">
+        <svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>
+      </button>
+      <div class="sheet__head">
+        <span class="cloud-mark" aria-hidden="true"><svg class="icon"><use href="#i-log"/></svg></span>
+        <div>
+          <p class="eyebrow">Auditoria</p>
+          <h2 id="logsTitle">Log de eventos</h2>
+        </div>
+        <button type="button" class="btn btn--ghost btn--sm" id="logsRefresh">Atualizar</button>
+      </div>
+      <div class="logs-toolbar">
+        <input type="search" id="logsFilter" placeholder="Filtrar por ação, usuário ou detalhe..." autocomplete="off">
+        <button type="button" class="btn btn--ghost" id="logsExport">Exportar CSV</button>
+      </div>
+      <p class="cloud-note" id="logsStatus" role="status">Carregando eventos...</p>
+      <div id="logsList" class="logs-list"></div>
+      <p class="cloud-note" id="logsFoot">Os eventos ficam salvos no Supabase.</p>
     </div>
   </div>
 

@@ -7,7 +7,7 @@
 const STORE_KEY = 'gestao-jornada/v2';
 const LEGACY_STORE_KEYS = ['gestao-jornada/v1', 'gestao-trabalho/v1'];
 const PENDING_KEY = 'gestao-jornada/pending';
-const STATE_VERSION = 2;
+const STATE_VERSION = 3;
 const REFERENCE_MINUTES = 8 * 60; // jornada base para o saldo diário
 const MAX_BATIDAS = 8; // até 4 turnos por dia
 
@@ -109,27 +109,197 @@ const els = {
   cloudChipText: document.getElementById('cloudChipText'),
 
   cloudOverlay: document.getElementById('cloudOverlay'),
+  logsButton: document.getElementById('logsButton'),
+  logsOverlay: document.getElementById('logsOverlay'),
+  logsList: document.getElementById('logsList'),
+  logsStatus: document.getElementById('logsStatus'),
+  logsFoot: document.getElementById('logsFoot'),
+  logsFilter: document.getElementById('logsFilter'),
+  logsRefresh: document.getElementById('logsRefresh'),
+  logsExport: document.getElementById('logsExport'),
   cloudState: document.getElementById('cloudState'),
   cloudAuthBox: document.getElementById('cloudAuthBox'),
   cloudSessionBox: document.getElementById('cloudSessionBox'),
   cloudForm: document.getElementById('cloudForm'),
   cloudEmail: document.getElementById('cloudEmail'),
+  cloudName: document.getElementById('cloudName'),
   cloudPassword: document.getElementById('cloudPassword'),
   cloudError: document.getElementById('cloudError'),
   cloudSignIn: document.getElementById('cloudSignIn'),
   cloudSignUp: document.getElementById('cloudSignUp'),
+  cloudResend: document.getElementById('cloudResend'),
   cloudUser: document.getElementById('cloudUser'),
   cloudLastSync: document.getElementById('cloudLastSync'),
   cloudSyncNow: document.getElementById('cloudSyncNow'),
   cloudSignOut: document.getElementById('cloudSignOut'),
+  membersBox: document.getElementById('membersBox'),
+  membersList: document.getElementById('membersList'),
+  membersHint: document.getElementById('membersHint'),
+  membersRefresh: document.getElementById('membersRefresh'),
+  cloudNotice: document.getElementById('cloudNotice'),
+  pendingNotice: document.getElementById('pendingNotice'),
   exportData: document.getElementById('exportData'),
   importData: document.getElementById('importData'),
   importInput: document.getElementById('importInput'),
+
+  appShell: document.getElementById('appShell'),
+  authGate: document.getElementById('authGate'),
+  authForm: document.getElementById('authForm'),
+  authName: document.getElementById('authName'),
+  authEmail: document.getElementById('authEmail'),
+  authPassword: document.getElementById('authPassword'),
+  authNameField: document.getElementById('authNameField'),
+  authSubmit: document.getElementById('authSubmit'),
+  authToggle: document.getElementById('authToggle'),
+  authResend: document.getElementById('authResend'),
+  authError: document.getElementById('authError'),
+  authNotice: document.getElementById('authNotice'),
+  authRefresh: document.getElementById('authRefresh'),
+  authSignOutGate: document.getElementById('authSignOutGate'),
+  authRetry: document.getElementById('authRetry'),
+  authSignOutError: document.getElementById('authSignOutError'),
+  authContinue: document.getElementById('authContinue'),
+  authAccountEmail: document.getElementById('authAccountEmail'),
+  authViewLogin: document.querySelector('[data-auth-view="login"]'),
+  authViewPending: document.querySelector('[data-auth-view="pending"]'),
+  authViewError: document.querySelector('[data-auth-view="error"]'),
+  authViewConfig: document.querySelector('[data-auth-view="config"]'),
+  authViewLoading: document.querySelector('[data-auth-view="loading"]'),
 };
 
 const state = loadState();
 
 const cloud = window.JornadaCloud || null;
+
+let logsRows = [];
+
+/* ---------- Fotos: IndexedDB com fallback em localStorage ----------
+   O comprovante não vai dentro do estado JSON: isso evita estourar o
+   localStorage e mantém o documento sincronizado pequeno. A foto continua
+   ligada ao id do ponto e é enviada para a tabela jornada_fotos. */
+const PHOTOS_DB = 'gestao-jornada';
+const PHOTOS_STORE = 'photos';
+const PHOTOS_FALLBACK_KEY = 'gestao-jornada/photos/v1';
+const photoEntries = new Map();
+let photosReady = false;
+
+const photoStore = (() => {
+  let dbPromise = null;
+  let useFallback = false;
+
+  function readFallback() {
+    try {
+      const raw = window.localStorage.getItem(PHOTOS_FALLBACK_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (error) {
+      return {};
+    }
+  }
+
+  function writeFallback(value) {
+    try {
+      window.localStorage.setItem(PHOTOS_FALLBACK_KEY, JSON.stringify(value));
+      return true;
+    } catch (error) {
+      toast(
+        'Não foi possível salvar a foto neste aparelho: armazenamento cheio. Tente uma foto menor.',
+        'error',
+        4200
+      );
+      return false;
+    }
+  }
+
+  function openDB() {
+    if (useFallback) return Promise.resolve(null);
+    if (dbPromise) return dbPromise;
+
+    dbPromise = new Promise((resolve) => {
+      if (!window.indexedDB) {
+        useFallback = true;
+        resolve(null);
+        return;
+      }
+      const request = window.indexedDB.open(PHOTOS_DB, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(PHOTOS_STORE)) {
+          db.createObjectStore(PHOTOS_STORE);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => {
+        useFallback = true;
+        resolve(null);
+      };
+      request.onblocked = () => {};
+    });
+
+    return dbPromise;
+  }
+
+  return {
+    async getAll() {
+      const db = await openDB();
+      if (!db) return readFallback();
+      try {
+        return await new Promise((resolve, reject) => {
+          const transaction = db.transaction(PHOTOS_STORE, 'readonly');
+          const request = transaction.objectStore(PHOTOS_STORE).getAll();
+          request.onsuccess = () => {
+            const entries = request.result || [];
+            const map = {};
+            entries.forEach((entry) => {
+              if (entry && entry.id) map[entry.id] = entry;
+            });
+            resolve(map);
+          };
+          request.onerror = () => reject(request.error);
+        });
+      } catch (error) {
+        useFallback = true;
+        return readFallback();
+      }
+    },
+    async put(id, entry) {
+      const db = await openDB();
+      if (!db) return writeFallback(Object.assign(readFallback(), { [id]: entry }));
+      try {
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction(PHOTOS_STORE, 'readwrite');
+          transaction.objectStore(PHOTOS_STORE).put(Object.assign({ id }, entry));
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error);
+        });
+      } catch (error) {
+        useFallback = true;
+        writeFallback(Object.assign(readFallback(), { [id]: entry }));
+      }
+    },
+    async remove(id) {
+      const db = await openDB();
+      if (!db) {
+        const fallback = readFallback();
+        delete fallback[id];
+        writeFallback(fallback);
+        return;
+      }
+      try {
+        await new Promise((resolve, reject) => {
+          const transaction = db.transaction(PHOTOS_STORE, 'readwrite');
+          transaction.objectStore(PHOTOS_STORE).delete(id);
+          transaction.oncomplete = () => resolve();
+          transaction.onerror = () => reject(transaction.error);
+        });
+      } catch (error) {
+        const fallback = readFallback();
+        delete fallback[id];
+        writeFallback(fallback);
+      }
+    },
+  };
+})();
 
 const sync = {
   ready: false,
@@ -152,6 +322,8 @@ const CALENDAR_MODES = [
   { id: 'work', label: 'Trabalhado' },
   { id: 'off', label: 'Folga' },
   { id: 'abono', label: 'Folga abono' },
+  { id: 'vacation', label: 'Férias' },
+  { id: 'substitution', label: 'Substituição' },
   { id: 'holiday', label: 'Feriado/DSR' },
   { id: 'clear', label: 'Limpar' },
 ];
@@ -160,14 +332,19 @@ const CALENDAR_MODE_LABELS = {
   work: 'dia trabalhado',
   off: 'folga normal (debita)',
   abono: 'folga abono (não debita)',
+  vacation: 'férias (não debita)',
+  substitution: 'substituição (não debita)',
   holiday: 'feriado/DSR',
   clear: 'dia sem marcação',
 };
 
 let editingPointId = null;
-let pointDraft = { photo: null, photoName: null, batidas: null };
+let pointDraft = { photo: null, photoName: null, batidas: null, pausas: null };
 let editingPersonId = null;
 let confirmCallback = null;
+let currentProfile = null;
+let membersLoaded = false;
+let pendingConfirmationEmail = '';
 
 /* ---------- Utilidades gerais ---------- */
 
@@ -338,9 +515,33 @@ function differenceInMinutes(from, to) {
   return difference;
 }
 
+/* Pausas explícitas (almoço, interrupção). O intervalo entre turnos
+   continua sendo pausa automática; estas entradas são subtraídas das
+   horas trabalhadas quando caem dentro de um turno. */
+function normalizePauses(rawPauses) {
+  if (!Array.isArray(rawPauses)) return [];
+  return rawPauses
+    .map((raw) => {
+      if (!raw || typeof raw !== 'object') return null;
+      const start = timeToMinutes(raw.start);
+      let end = timeToMinutes(raw.end);
+      if (start === null || end === null) return null;
+      if (end <= start) end += 24 * 60;
+      if (end - start > 16 * 60) return null;
+      return {
+        start,
+        end,
+        minutes: end - start,
+        label: typeof raw.label === 'string' && raw.label ? raw.label.slice(0, 40) : 'Pausa',
+      };
+    })
+    .filter(Boolean);
+}
+
 /* Calcula um dia de ponto a partir das batidas em ordem:
-   [entrada, saída] ou [entrada, saída, pausa, volta, ...].
-   Número ímpar de batidas = turno aberto (ainda trabalhando). */
+   [entrada, saída] ou [entrada, saída, entrada, saída, ...].
+   Número ímpar de batidas = turno aberto (ainda trabalhando).
+   Pausas explícitas vêm em point.pausas e são descontadas do total. */
 function calculatePoint(point) {
   const times = normalizeBatidas(point && point.batidas).filter(Boolean);
 
@@ -349,6 +550,7 @@ function calculatePoint(point) {
     message: 'Informe a entrada e a saída para calcular a jornada.',
     sessions: [],
     breaks: [],
+    pauses: [],
     worked: 0,
     pause: 0,
     presence: 0,
@@ -412,6 +614,24 @@ function calculatePoint(point) {
     cursor = end;
   }
 
+  // Desconta pausas explícitas que caem dentro dos turnos.
+  const pauses = normalizePauses(point && point.pausas);
+  let explicitMinutes = 0;
+  pauses.forEach((pause) => {
+    sessions.forEach((session) => {
+      const sessionStart = timeToMinutes(session.start);
+      const sessionEnd = sessionStart + session.minutes;
+      const overlap = Math.max(
+        0,
+        Math.min(pause.end, sessionEnd) - Math.max(pause.start, sessionStart)
+      );
+      if (overlap > 0) explicitMinutes += overlap;
+    });
+  });
+  explicitMinutes = Math.min(explicitMinutes, worked);
+  worked -= explicitMinutes;
+  pause += explicitMinutes;
+
   const openFrom = times.length % 2 === 1 ? times[times.length - 1] : null;
   const presence = sessions.length ? Math.max(0, cursor - timeToMinutes(sessions[0].start)) : 0;
 
@@ -420,6 +640,7 @@ function calculatePoint(point) {
     message: openFrom ? `Turno aberto desde ${openFrom}.` : '',
     sessions,
     breaks,
+    pauses,
     worked,
     pause,
     presence: Math.max(0, presence),
@@ -493,23 +714,38 @@ function createDefaultState() {
   };
 }
 
-/* Cada dia guarda: status (trabalho ou folga), abono (folga autorizada que
-   não debita horas), holiday (feriado/DSR) e at (quando foi marcado, usado
-   para resolver conflito entre aparelhos). Aceita o formato antigo. */
+const CALENDAR_STATUSES = ['work', 'off', 'vacation', 'substitution'];
+
+/* Cada dia guarda: status (trabalho, folga, férias ou substituição),
+   abono (folga autorizada que não debita horas), holiday (feriado/DSR),
+   substitute (quem cobre a substituição) e at (quando foi marcado). */
 function normalizeCalendarDay(value) {
-  if (value === 'work' || value === 'off') {
-    return { status: value, abono: false, holiday: false, at: null };
+  if (CALENDAR_STATUSES.includes(value)) {
+    return {
+      status: value,
+      abono: false,
+      holiday: false,
+      substitute: null,
+      autoSubstitute: false,
+      at: null,
+    };
   }
   if (!value || typeof value !== 'object') return null;
 
-  const status = value.status === 'work' || value.status === 'off' ? value.status : null;
+  const status = CALENDAR_STATUSES.includes(value.status) ? value.status : null;
   const holiday = Boolean(value.holiday);
   if (!status && !holiday) return null;
 
+  const absent = status === 'vacation' || status === 'substitution';
   return {
     status: status || 'off',
-    abono: Boolean(value.abono) && status !== 'work',
+    abono: Boolean(value.abono) && !absent && status !== 'work',
     holiday,
+    substitute:
+      typeof value.substitute === 'string' && value.substitute
+        ? value.substitute.slice(0, 48)
+        : null,
+    autoSubstitute: Boolean(value.autoSubstitute),
     at: typeof value.at === 'string' ? value.at : null,
   };
 }
@@ -523,6 +759,24 @@ function normalizeCalendar(rawCalendar) {
     if (day) calendar[key] = day;
   });
   return calendar;
+}
+
+function normalizePauseList(rawPauses) {
+  if (!Array.isArray(rawPauses)) return [];
+  return rawPauses
+    .map((raw) => {
+      if (!raw || typeof raw !== 'object') return null;
+      const start = typeof raw.start === 'string' && isTimeValue(raw.start) ? raw.start : null;
+      const end = typeof raw.end === 'string' && isTimeValue(raw.end) ? raw.end : null;
+      if (!start || !end) return null;
+      return {
+        start,
+        end,
+        label: typeof raw.label === 'string' && raw.label ? raw.label.slice(0, 40) : 'Pausa',
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 10);
 }
 
 function normalizePoint(rawPoint) {
@@ -543,6 +797,7 @@ function normalizePoint(rawPoint) {
     id: String(rawPoint.id || uid()),
     date: rawPoint.date,
     batidas,
+    pausas: normalizePauseList(rawPoint.pausas),
     descricao: String(rawPoint.descricao || '').slice(0, 300),
     photo:
       typeof rawPoint.photo === 'string' && rawPoint.photo.startsWith('data:image/')
@@ -693,6 +948,321 @@ function getPerson(id) {
   return state.people.find((person) => person.id === id) || null;
 }
 
+/* ---------- Perfis e permissões ---------- */
+
+function isApprovedRole(role) {
+  return role === 'admin' || role === 'editor' || role === 'viewer';
+}
+
+function currentRole() {
+  // Sem banco configurado não há acesso: o painel fica na tela de configuração.
+  if (!cloud || !cloud.isConfigured()) return 'blocked';
+  if (!cloud.isSignedIn()) return 'signed-out';
+  // Sem perfil carregado, tratar como pendente: nunca editor por padrão.
+  return currentProfile?.role || 'pending';
+}
+
+function canEdit() {
+  return currentRole() === 'admin' || currentRole() === 'editor';
+}
+
+function roleLabel(role) {
+  if (role === 'admin') return 'Administrador';
+  if (role === 'editor') return 'Editor';
+  if (role === 'viewer') return 'Leitura';
+  if (role === 'pending') return 'Aguardando aprovação';
+  if (role === 'signed-out') return 'Sem sessão';
+  if (role === 'blocked') return 'Banco indisponível';
+  return 'Leitura';
+}
+
+function roleOptions(selected) {
+  return ['admin', 'editor', 'viewer', 'pending']
+    .map(
+      (role) =>
+        `<option value="${role}"${role === selected ? ' selected' : ''}>${roleLabel(role)}</option>`
+    )
+    .join('');
+}
+
+function requireEdit(action) {
+  if (canEdit()) return true;
+  toast(`Permissão de leitura: ${action} não é permitida.`, 'error', 3600);
+  return false;
+}
+
+function audit(action, details, category = 'jornada') {
+  if (!cloud || typeof cloud.logEvent !== 'function') return;
+  if (!cloud.isConfigured() || !cloud.isSignedIn()) return;
+  if (!isApprovedRole(currentProfile?.role)) return;
+  void cloud.logEvent(action, details, category);
+}
+
+function auditAuth(action, details) {
+  if (!cloud || typeof cloud.logEvent !== 'function') return;
+  if (!cloud.isConfigured() || !cloud.isSignedIn()) return;
+  void cloud.logEvent(action, details, 'auth');
+}
+
+function setAuthView(name) {
+  const views = {
+    login: els.authViewLogin,
+    pending: els.authViewPending,
+    error: els.authViewError,
+    config: els.authViewConfig,
+    loading: els.authViewLoading,
+  };
+  Object.entries(views).forEach(([key, element]) => {
+    if (element) element.hidden = key !== name;
+  });
+  if (els.authGate) els.authGate.hidden = false;
+  if (name === 'login') setLoginSession();
+}
+
+function setLoginSession() {
+  if (!els.authContinue) return;
+  const user = cloud && cloud.isSignedIn() ? cloud.getUser() : null;
+  if (user) {
+    if (els.authEmail && !els.authEmail.value) els.authEmail.value = user.email || '';
+    els.authContinue.textContent = `Continuar como ${user.email || 'conta'}`;
+    els.authContinue.hidden = false;
+  } else {
+    els.authContinue.hidden = true;
+    els.authContinue.textContent = 'Continuar';
+  }
+}
+
+function showAuthError(message) {
+  if (!els.authError) return;
+  els.authError.innerHTML = `${icon('alert')}<span></span>`;
+  const text = els.authError.querySelector('span');
+  if (text) text.textContent = message;
+  els.authError.hidden = false;
+}
+
+function showAuthNotice(message) {
+  if (!els.authNotice) return;
+  els.authNotice.textContent = message;
+  els.authNotice.hidden = false;
+}
+
+function hideAuthMessages() {
+  if (els.authError) els.authError.hidden = true;
+  if (els.authNotice) els.authNotice.hidden = true;
+}
+
+function setAuthBusy(busy) {
+  [els.authSubmit, els.authToggle, els.authRefresh, els.authRetry].forEach((button) => {
+    if (button) button.disabled = busy;
+  });
+}
+
+function syncGate(profile = currentProfile) {
+  const approved = isApprovedRole(profile && profile.role);
+
+  if (approved) {
+    els.appShell.hidden = false;
+    els.authGate.hidden = true;
+    renderCloudUI();
+    if (profile) applyProfileDisplayName(profile);
+    renderCards();
+    if (cloud && cloud.isConfigured() && cloud.isSignedIn() && !sync.ready) {
+      startCloud();
+    }
+    return true;
+  }
+
+  els.appShell.hidden = true;
+  document.querySelectorAll('.overlay').forEach((element) => {
+    element.hidden = true;
+  });
+  els.authGate.hidden = false;
+  renderCloudUI();
+
+  if (!cloud || !cloud.isConfigured()) {
+    setAuthView('config');
+  } else if (profile && profile.role === 'pending') {
+    if (els.authAccountEmail) {
+      els.authAccountEmail.textContent = profile.email || '—';
+    }
+    setAuthView('pending');
+  } else if (profile) {
+    // Cargo desconhecido ou sessão sem perfil: tratar como pendente.
+    if (els.authAccountEmail) {
+      els.authAccountEmail.textContent = profile.email || '—';
+    }
+    setAuthView('pending');
+  } else if (cloud && cloud.isSignedIn()) {
+    setAuthView('error');
+  } else {
+    setAuthView('login');
+  }
+  return false;
+}
+
+function applyProfile(profile) {
+  const nextId = profile ? profile.id : null;
+  const previousId = currentProfile ? currentProfile.id : null;
+  currentProfile = profile || null;
+
+  if (nextId !== previousId) {
+    membersLoaded = false;
+    sync.ready = false;
+    sync.baseRev = 0;
+  }
+
+  document.body.dataset.role = currentProfile?.role || 'blocked';
+  syncGate(profile);
+}
+
+function applyProfileDisplayName(profile) {
+  const name = String(profile?.display_name || '').trim().slice(0, 48);
+  if (!name || !state.me) return;
+  const current = String(state.me.name || '').trim();
+  if (current && current !== 'Jonas Oliveira' && current !== 'Conferente') return;
+  state.me.name = name;
+  persist();
+  renderCards();
+}
+
+async function refreshProfile() {
+  if (!cloud || !cloud.isConfigured() || !cloud.isSignedIn()) {
+    currentProfile = null;
+    return null;
+  }
+  const user = cloud.getUser && cloud.getUser();
+  if (currentProfile && user && currentProfile.id !== user.id) currentProfile = null;
+  try {
+    let profile = await cloud.fetchProfile();
+    if (!profile) profile = await cloud.ensureProfile();
+    currentProfile = profile;
+    return profile;
+  } catch (error) {
+    return currentProfile;
+  }
+}
+
+/* ---------- Fotos (fora do estado JSON) ---------- */
+
+async function hydratePhotos() {
+  const stored = await photoStore.getAll();
+  Object.entries(stored || {}).forEach(([id, entry]) => {
+    if (entry && typeof entry.data === 'string') {
+      photoEntries.set(id, {
+        data: entry.data,
+        name: entry.name || null,
+        updatedAt: entry.updatedAt || null,
+      });
+    }
+  });
+
+  let migrated = false;
+  [state.me, ...(state.people || [])].forEach((person) => {
+    (person.points || []).forEach((point) => {
+      if (adoptPointPhoto(point)) migrated = true;
+    });
+  });
+
+  photosReady = true;
+  if (migrated) persistLocal();
+}
+
+function getPointPhoto(point) {
+  if (!point) return null;
+  const entry = photoEntries.get(point.id);
+  if (entry && entry.data) return entry.data;
+  return typeof point.photo === 'string' && point.photo.startsWith('data:image/')
+    ? point.photo
+    : null;
+}
+
+function adoptPointPhoto(point) {
+  if (!point || typeof point.photo !== 'string' || !point.photo.startsWith('data:image/')) {
+    return false;
+  }
+  if (!photoEntries.has(point.id)) {
+    photoEntries.set(point.id, {
+      data: point.photo,
+      name: point.photoName || null,
+      updatedAt: point.updatedAt || nowIso(),
+    });
+  }
+  point.photo = null;
+  point.hasPhoto = true;
+  return true;
+}
+
+async function savePointPhoto(pointId, data, name) {
+  const entry = { data, name: name || null, updatedAt: nowIso() };
+  photoEntries.set(pointId, entry);
+  await photoStore.put(pointId, entry);
+}
+
+async function deletePointPhoto(pointId) {
+  photoEntries.delete(pointId);
+  await photoStore.remove(pointId);
+}
+
+function collectPhotoEntries() {
+  const photos = [];
+  [state.me, ...(state.people || [])].forEach((person) => {
+    (person.points || []).forEach((point) => {
+      const entry = photoEntries.get(point.id);
+      if (entry && entry.data) {
+        photos.push({
+          id: point.id,
+          data: entry.data,
+          updatedAt: entry.updatedAt || nowIso(),
+        });
+      }
+    });
+  });
+  return photos;
+}
+
+async function mergeRemotePhotos(remotePhotos) {
+  if (!remotePhotos || typeof remotePhotos !== 'object') return;
+  const entries = Array.isArray(remotePhotos)
+    ? Object.fromEntries(remotePhotos.map((item) => [item.id, item]))
+    : remotePhotos;
+
+  for (const [id, remote] of Object.entries(entries)) {
+    if (!remote || typeof remote.data !== 'string') continue;
+    const local = photoEntries.get(id);
+    const remoteTime = Date.parse(remote.updatedAt || '') || 0;
+    const localTime = local ? Date.parse(local.updatedAt || '') || 0 : 0;
+    if (local && remoteTime <= localTime) continue;
+
+    const entry = {
+      data: remote.data,
+      name: remote.name || null,
+      updatedAt: remote.updatedAt || nowIso(),
+    };
+    photoEntries.set(id, entry);
+    await photoStore.put(id, entry);
+  }
+}
+
+async function attachPhotos(nextState, photoMap) {
+  await mergeRemotePhotos(photoMap);
+  [nextState.me, ...(nextState.people || [])].forEach((person) => {
+    (person.points || []).forEach((point) => {
+      point.hasPhoto = Boolean(getPointPhoto(point));
+    });
+  });
+  return nextState;
+}
+
+async function adoptStatePhotos(nextState) {
+  let changed = false;
+  [nextState.me, ...(nextState.people || [])].forEach((person) => {
+    (person.points || []).forEach((point) => {
+      if (adoptPointPhoto(point)) changed = true;
+    });
+  });
+  return changed;
+}
+
 /* ---------- Presença ---------- */
 
 function monthAttendance(person, year, month) {
@@ -706,7 +1276,13 @@ function monthAttendance(person, year, month) {
     if (!day) return;
     if (day.holiday) holidays.add(key);
     if (day.status === 'work') worked.add(key);
-    if (day.status === 'off') off.add(key);
+    if (
+      day.status === 'off' ||
+      day.status === 'vacation' ||
+      day.status === 'substitution'
+    ) {
+      off.add(key);
+    }
   });
 
   let hours = 0;
@@ -728,11 +1304,15 @@ function monthAttendance(person, year, month) {
 
   let offNormal = 0;
   let offAbono = 0;
+  let vacation = 0;
+  let substitution = 0;
 
   off.forEach((key) => {
     const day = normalizeCalendarDay(person.calendar[key]);
     if (!day || day.holiday) return;
-    if (day.abono) offAbono += 1;
+    if (day.status === 'vacation') vacation += 1;
+    else if (day.status === 'substitution') substitution += 1;
+    else if (day.abono) offAbono += 1;
     else offNormal += 1;
   });
 
@@ -751,6 +1331,8 @@ function monthAttendance(person, year, month) {
     off: off.size,
     offNormal,
     offAbono,
+    vacation,
+    substitution,
     holidays: holidays.size,
     holidaysWorked,
     hours,
@@ -836,11 +1418,15 @@ function renderMeCard() {
       <p class="me-card__hint">${icon('calendar')} Relatório completo · calendário e controle de ponto</p>
       <span class="me-card__open">Abrir relatório ${icon('arrow-up-right')}</span>
     </div>
-    <button type="button" class="icon-btn me-card__edit" data-edit-person="me" aria-label="Editar dados de ${esc(
-      person.name
-    )}">
-      ${icon('pencil')}
-    </button>
+    ${
+        canEdit()
+          ? `<button type="button" class="icon-btn me-card__edit" data-edit-person="me" aria-label="Editar dados de ${esc(
+              person.name
+            )}">
+            ${icon('pencil')}
+          </button>`
+          : ''
+      }
   `;
 }
 
@@ -848,6 +1434,16 @@ function renderPersonCard(person, index) {
   const now = new Date();
   const attendance = monthAttendance(person, now.getFullYear(), now.getMonth());
   const ring = ringDegrees(attendance.worked, attendance.off);
+
+  const todayDay = normalizeCalendarDay(person.calendar[todayKey()]);
+  const hasTodayPoint = (person.points || []).some((point) => point.date === todayKey());
+  let todayLabel = '';
+  if (hasTodayPoint) todayLabel = 'Ponto hoje';
+  else if (todayDay && todayDay.status === 'vacation') todayLabel = 'Férias hoje';
+  else if (todayDay && todayDay.status === 'substitution') todayLabel = 'Substituição hoje';
+  else if (todayDay && todayDay.status === 'off') {
+    todayLabel = todayDay.abono ? 'Folga abono' : 'Folga hoje';
+  }
 
   return `
     <article
@@ -867,6 +1463,7 @@ function renderPersonCard(person, index) {
       <div class="person-card__names">
         <h3 title="${esc(person.name)}">${esc(person.name)}</h3>
         <p class="person-card__shift">${icon('clock')} ${esc(person.turno || 'Turno não definido')}</p>
+        ${todayLabel ? `<span class="person-card__badge">${esc(todayLabel)}</span>` : ''}
       </div>
       <div class="person-metrics" aria-label="Resumo do mês atual">
         <div><b>${attendance.worked}</b><span>trabalhados</span></div>
@@ -875,14 +1472,18 @@ function renderPersonCard(person, index) {
         )}"><b>${attendance.offNormal}</b><span>folgas</span></div>
         <div title="${attendance.holidaysWorked} feriados/DSR trabalhados de ${attendance.holidays} · ${attendance.offAbono} folga(s) abono"><b>${attendance.holidaysWorked}/${attendance.holidays}</b><span>feriados</span></div>
       </div>
-      <button
+      ${
+        canEdit()
+          ? `<button
         type="button"
         class="icon-btn person-card__edit"
         data-edit-person="${esc(person.id)}"
         aria-label="Editar dados de ${esc(person.name)}"
       >
         ${icon('pencil')}
-      </button>
+      </button>`
+          : ''
+      }
     </article>
   `;
 }
@@ -892,13 +1493,15 @@ function renderTeam() {
   const addIndex = state.people.length;
   const count = state.people.length;
 
-  els.teamGrid.innerHTML = `${cards}
-    <button type="button" class="add-card" data-add-person style="--i:${addIndex}">
+  els.teamGrid.innerHTML = `${cards}${
+    canEdit()
+      ? `<button type="button" class="add-card" data-add-person style="--i:${addIndex}">
       <span class="add-card__plus" aria-hidden="true">${icon('plus')}</span>
       <strong>Novo conferente</strong>
       <small>Adicionar personagem à equipe</small>
-    </button>
-  `;
+    </button>`
+      : ''
+  }`;
 
   els.teamCount.textContent =
     count === 0 ? 'Só você' : count === 1 ? 'Você + 1 card' : `Você + ${count} cards`;
@@ -972,9 +1575,13 @@ function todayPanelHTML() {
       <strong class="dash-today__timer" id="todayTimer"${metrics && metrics.status === 'open' ? ` data-start="${metrics.openFrom}"` : ''}>${timer}</strong>
       <p class="dash-today__meta">${esc(meta)}</p>
       <div class="dash-today__actions">
-        <button type="button" class="btn btn--primary btn--sm" data-dash="punch">
+        ${
+          canEdit()
+            ? `<button type="button" class="btn btn--primary btn--sm" data-dash="punch">
           ${icon('timer')} ${actionLabel}
-        </button>
+        </button>`
+            : `<span class="dash-today__readonly">Somente leitura</span>`
+        }
         <button type="button" class="btn btn--ghost btn--sm" data-dash="today">
           ${icon('calendar')} Ver ponto do dia
         </button>
@@ -1135,31 +1742,47 @@ function calendarPanelHTML(person) {
     const day = normalizeCalendarDay(person.calendar[key]);
     const hasPoint =
       person.id === 'me' && (person.points || []).some((point) => point.date === key);
-    const isWork = (day && day.status === 'work') || hasPoint;
-    const isOff = Boolean(day) && day.status === 'off' && !hasPoint;
+    const autoHoliday = BR_HOLIDAYS.isHolidayKey(key);
+    const holidayTitle = BR_HOLIDAYS.holidayName(key);
+    const status = day ? day.status : null;
+    const isWork = status === 'work' || hasPoint;
+    const isOff = status === 'off' && !hasPoint;
     const isAbono = isOff && day.abono;
-    const isHoliday = Boolean(day) && day.holiday;
+    const isVacation = status === 'vacation' && !hasPoint;
+    const isSubstitution = status === 'substitution' && !hasPoint;
+    const isHoliday = Boolean(day && day.holiday) || autoHoliday;
     const isToday = key === today;
 
     let statusLabel = 'Sem marcação';
     if (isWork) statusLabel = 'Dia trabalhado';
-    else if (isOff) statusLabel = isAbono ? 'Folga abono' : 'Folga normal';
+    else if (isVacation) statusLabel = 'Férias';
+    else if (isSubstitution) {
+      const substitute = day.substitute ? getPerson(day.substitute) : null;
+      statusLabel = `Substituição${substitute ? ` por ${substitute.name}` : ''}`;
+    } else if (isOff) statusLabel = isAbono ? 'Folga abono' : 'Folga normal';
+    else if (autoHoliday && !day) statusLabel = 'Feriado';
+
     if (isHoliday) statusLabel += ' · feriado/DSR';
 
-    const actionLabel = hasPoint
-      ? 'Ponto registrado neste dia.'
-      : `Clique para marcar ${CALENDAR_MODE_LABELS[calendarMode]}.`;
+    const actionLabel = !canEdit()
+      ? 'Somente leitura.'
+      : hasPoint
+        ? 'Ponto registrado neste dia.'
+        : `Clique para marcar ${CALENDAR_MODE_LABELS[calendarMode]}.`;
 
-    const ariaLabel = `${WEEKDAYS[date.getDay()]}, ${date.getDate()} de ${
-      MONTHS[month]
-    }${isToday ? ', hoje' : ''}. ${statusLabel}. ${actionLabel}`;
+    const ariaLabel = `${WEEKDAYS[date.getDay()]}, ${date.getDate()} de ${MONTHS[month]}${
+      isToday ? ', hoje' : ''
+    }. ${statusLabel}.${holidayTitle ? ` Feriado: ${holidayTitle}.` : ''} ${actionLabel}`;
 
     const classes = [
       'cal-day',
       isWork ? 'is-work' : '',
       isOff ? 'is-off' : '',
       isAbono ? 'is-abono' : '',
+      isVacation ? 'is-vacation' : '',
+      isSubstitution ? 'is-substitution' : '',
       isHoliday ? 'is-holiday' : '',
+      autoHoliday && !day ? 'is-auto-holiday' : '',
       isToday ? 'is-today' : '',
       hasPoint ? 'has-point' : '',
     ]
@@ -1191,7 +1814,9 @@ function calendarPanelHTML(person) {
           attendance.worked === 1 ? 'trabalhado' : 'trabalhados'
         } · ${attendance.offNormal} ${attendance.offNormal === 1 ? 'folga' : 'folgas'} · ${
           attendance.offAbono
-        } abono · ${attendance.holidays} feriados/DSR</p>
+        } abono · ${attendance.vacation} férias · ${attendance.substitution} substituições · ${
+          attendance.holidays
+        } feriados/DSR</p>
       </div>
       <div class="month-nav" role="group" aria-label="Navegar no calendário">
         <button type="button" class="month-nav__btn" data-action="prev-month" aria-label="Mês anterior">
@@ -1203,17 +1828,61 @@ function calendarPanelHTML(person) {
         </button>
       </div>
     </div>
-    <div class="cal-modes" role="group" aria-label="O que marcar ao clicar no dia">
-      ${CALENDAR_MODES.map(
-        (mode) => `<button
-        type="button"
-        class="cal-mode${calendarMode === mode.id ? ' is-active' : ''}"
-        data-action="cal-mode"
-        data-mode="${mode.id}"
-        aria-pressed="${calendarMode === mode.id}"
-      >${mode.label}</button>`
-      ).join('')}
-    </div>
+    ${
+      canEdit()
+        ? `<div class="cal-modes" role="group" aria-label="O que marcar ao clicar no dia">
+          ${CALENDAR_MODES.map(
+            (mode) => `<button
+            type="button"
+            class="cal-mode${calendarMode === mode.id ? ' is-active' : ''}"
+            data-action="cal-mode"
+            data-mode="${mode.id}"
+            aria-pressed="${calendarMode === mode.id}"
+          >${mode.label}</button>`
+          ).join('')}
+        </div>
+        <details class="calendar-tools">
+          <summary>Férias e substituições</summary>
+          <div class="tools-grid">
+            <label class="field">
+              <span>Férias de</span>
+              <input type="date" id="vacationStart" value="${todayKey()}">
+            </label>
+            <label class="field">
+              <span>Até</span>
+              <input type="date" id="vacationEnd" value="${todayKey()}">
+            </label>
+            <button type="button" class="btn btn--ghost btn--sm" data-action="apply-vacation">
+              Marcar férias
+            </button>
+            ${
+              person.id !== 'me'
+                ? `<label class="field">
+                  <span>Substituir por</span>
+                  <select id="substituteSelect">
+                    <option value="">Escolha um conferente</option>
+                    ${state.people
+                      .filter((item) => item.id !== 'me' && item.id !== person.id)
+                      .map((item) => `<option value="${esc(item.id)}">${esc(item.name)}</option>`)
+                      .join('')}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Data</span>
+                  <input type="date" id="substituteDate" value="${todayKey()}">
+                </label>
+                <button type="button" class="btn btn--ghost btn--sm" data-action="apply-substitution">
+                  Marcar substituição
+                </button>`
+                : ''
+            }
+          </div>
+          <p class="field-hint">
+            Férias e substituição não debitam horas. A substituição marca o dia como trabalho para quem cobre.
+          </p>
+        </details>`
+        : ''
+    }
     <div class="weekdays" aria-hidden="true">
       ${WEEKDAYS_CALENDAR.map((day) => `<span>${day}</span>`).join('')}
     </div>
@@ -1224,6 +1893,8 @@ function calendarPanelHTML(person) {
       <span class="legend-item"><i class="legend-swatch legend-swatch--work"></i>Trabalhado</span>
       <span class="legend-item"><i class="legend-swatch legend-swatch--off"></i>Folga normal</span>
       <span class="legend-item"><i class="legend-swatch legend-swatch--abono"></i>Folga abono</span>
+      <span class="legend-item"><i class="legend-swatch legend-swatch--vacation"></i>Férias</span>
+      <span class="legend-item"><i class="legend-swatch legend-swatch--substitution"></i>Substituição</span>
       <span class="legend-item"><i class="legend-swatch legend-swatch--holiday"></i>Feriado/DSR</span>
       <span class="legend-item"><i class="legend-swatch legend-swatch--today"></i>Hoje</span>
       ${
@@ -1232,7 +1903,20 @@ function calendarPanelHTML(person) {
           : ''
       }
     </div>
-    <p class="calendar-hint">${hint}</p>
+    <p class="calendar-holidays">
+      <strong>Feriados:</strong>
+      ${BR_HOLIDAYS.holidaysInMonth(year, month)
+        .map((item) => `${item.day} ${item.name}`)
+        .join(' · ') || 'nenhum'}
+    </p>
+    <p class="calendar-hint">${
+      canEdit()
+        ? 'Escolha o que marcar acima e clique no dia. Folga normal debita 8h; abono, férias, substituição e feriado/DSR não debitam. ' +
+          (person.id === 'me'
+            ? 'Os dias com ponto são marcados automaticamente.'
+            : 'As marcações ficam salvas neste navegador.')
+        : 'Permissão de leitura: os dias são exibidos, mas não podem ser alterados.'
+    }</p>
   `;
 }
 
@@ -1314,6 +1998,15 @@ function recordTimesHTML(metrics, point) {
     }
   });
 
+  (metrics.pauses || []).forEach((pause, index) => {
+    const label = metrics.pauses.length > 1 ? `${pause.label || 'Pausa'} ${index + 1}` : pause.label || 'Pausa';
+    cells.push(
+      `<span class="record__time--pause"><small>${esc(label)}</small><b>${minutesToTime(
+        pause.start
+      )} – ${minutesToTime(pause.end)}</b></span>`
+    );
+  });
+
   if (metrics.openFrom) {
     cells.push(
       `<span class="record__time--open"><small>Em andamento</small><b>desde ${esc(
@@ -1351,7 +2044,8 @@ function recordHTML(point) {
   const isEditing = editingPointId === point.id;
   const safeName = `ponto de ${dateLabel}`;
 
-  const thumbnail = point.photo
+  const photo = getPointPhoto(point);
+  const thumbnail = photo
     ? `<button
         type="button"
         class="record__thumb"
@@ -1359,22 +2053,12 @@ function recordHTML(point) {
         data-id="${esc(point.id)}"
         aria-label="Ampliar foto do ${esc(safeName)}"
       >
-        <img src="${esc(point.photo)}" alt="Comprovante do ${esc(safeName)}" loading="lazy">
+        <img src="${esc(photo)}" alt="Comprovante do ${esc(safeName)}" loading="lazy">
       </button>`
     : `<span class="record__thumb record__thumb--empty" aria-hidden="true">${icon('image')}</span>`;
 
-  return `
-    <article class="record${isEditing ? ' is-editing' : ''}" data-record-id="${esc(point.id)}">
-      ${thumbnail}
-      <div class="record__main">
-        <div class="record__head">
-          <div class="record__titles">
-            <p class="record__date">${dateLabel}${isEditing ? ' · editando' : ''}</p>
-            <p class="record__total"><strong>${workedLabel}</strong> trabalhadas${
-              isOpen ? '<span class="record__badge">em andamento</span>' : ''
-            }</p>
-          </div>
-          <div class="record__tools">
+  const tools = canEdit()
+    ? `<div class="record__tools">
             <button
               type="button"
               class="icon-btn"
@@ -1391,7 +2075,21 @@ function recordHTML(point) {
               aria-label="Remover registro do ${esc(safeName)}"
               title="Remover registro"
             >${icon('trash')}</button>
+          </div>`
+    : '';
+
+  return `
+    <article class="record${isEditing ? ' is-editing' : ''}" data-record-id="${esc(point.id)}">
+      ${thumbnail}
+      <div class="record__main">
+        <div class="record__head">
+          <div class="record__titles">
+            <p class="record__date">${dateLabel}${isEditing ? ' · editando' : ''}</p>
+            <p class="record__total"><strong>${workedLabel}</strong> trabalhadas${
+              isOpen ? '<span class="record__badge">em andamento</span>' : ''
+            }</p>
           </div>
+          <div class="record__tools-wrap">${tools}</div>
         </div>
         ${recordTimesHTML(metrics, point)}
         ${
@@ -1431,24 +2129,25 @@ function sessionsFieldHTML(batidas) {
   const rows = [];
 
   for (let index = 0; index < pairs; index += 1) {
+    const isFirst = index === 0;
     const start = times[index * 2] || '';
     const end = times[index * 2 + 1] || '';
 
     rows.push(`
-      <div class="session-row">
-        <span class="session-row__tag">Turno ${index + 1}</span>
+      <div class="session-row${isFirst ? ' session-row--primary' : ''}">
+        <span class="session-row__tag">${isFirst ? 'Turno do dia' : `Turno ${index + 1}`}</span>
         <label class="field field--time">
-          <span>Início</span>
+          <span>${isFirst ? 'Entrada' : 'Início'}</span>
           <input type="time" data-batida="${index * 2}" value="${esc(
             start
           )}" step="60" aria-label="Início do turno ${index + 1}">
         </label>
         <span class="session-row__arrow" aria-hidden="true">${icon('arrow-right')}</span>
         <label class="field field--time">
-          <span>Fim</span>
+          <span>${isFirst ? 'Saída' : 'Fim'}</span>
           <input type="time" data-batida="${index * 2 + 1}" value="${esc(
             end
-          )}" step="60" aria-label="Fim do turno ${index + 1}">
+          )}" step="60" aria-label="Saída do turno ${index + 1}">
         </label>
         ${
           pairs > 1
@@ -1464,6 +2163,35 @@ function sessionsFieldHTML(batidas) {
   return `<div class="sessions" id="sessionsField">${rows.join('')}</div>`;
 }
 
+function formPausas(editingRecord) {
+  if (Array.isArray(pointDraft.pausas)) return pointDraft.pausas;
+  pointDraft.pausas = editingRecord ? normalizePauseList(editingRecord.pausas) : [];
+  return pointDraft.pausas;
+}
+
+function pausesFieldHTML(pausas) {
+  const list = pausas && pausas.length ? pausas : [{ start: '', end: '', label: 'Almoço' }];
+  return `<div class="pauses" id="pausesField">${list
+    .map(
+      (pause, index) => `
+      <div class="pause-row">
+        <span class="pause-row__label">${index === 0 ? 'Almoço' : `Pausa ${index + 1}`}</span>
+        <label class="field field--time">
+          <span>Início</span>
+          <input type="time" data-pausa-start="${index}" value="${esc(pause.start || '')}">
+        </label>
+        <span class="session-row__arrow" aria-hidden="true">${icon('arrow-right')}</span>
+        <label class="field field--time">
+          <span>Fim</span>
+          <input type="time" data-pausa-end="${index}" value="${esc(pause.end || '')}">
+        </label>
+        <button type="button" class="icon-btn pause-row__remove" data-action="remove-pause" data-index="${index}" aria-label="Remover pausa" title="Remover pausa">${icon('trash')}</button>
+      </div>
+    `
+    )
+    .join('')}</div>`;
+}
+
 function pointFormHTML(person) {
   let editingRecord = null;
   if (editingPointId) {
@@ -1472,6 +2200,7 @@ function pointFormHTML(person) {
   }
 
   const batidas = formBatidas(person, editingRecord);
+  const pausas = formPausas(editingRecord);
   const values = editingRecord || { date: todayKey(), descricao: '' };
 
   return `
@@ -1488,45 +2217,47 @@ function pointFormHTML(person) {
         }
       </div>
 
-      <label class="field">
+      <label class="field field--date">
         <span>Data do registro</span>
         <input type="date" name="date" id="pointDate" value="${esc(values.date)}" required>
       </label>
 
-      <div class="field">
-        <span>Turnos do dia</span>
-        ${sessionsFieldHTML(batidas)}
-        <div class="session-tools">
-          <button type="button" class="btn btn--ghost btn--xs" data-action="add-session">
-            ${icon('plus')} Adicionar turno
-          </button>
-          <button type="button" class="btn btn--ghost btn--xs" data-action="stamp-now">
-            ${icon('timer')} Agora
-          </button>
-          <button type="button" class="btn btn--ghost btn--xs" data-action="repeat-last">
-            ${icon('repeat')} Repetir último dia
-          </button>
-        </div>
-        <p class="field-hint">
-          Cada turno tem início e fim; o intervalo entre turnos vira pausa automática.
-          Deixe o fim vazio para registrar um turno em andamento.
-        </p>
+      ${sessionsFieldHTML(batidas)}
+
+      <div class="quick-tools">
+        <button type="button" class="btn btn--ghost btn--xs" data-action="stamp-start">
+          ${icon('timer')} Entrada agora
+        </button>
+        <button type="button" class="btn btn--ghost btn--xs" data-action="stamp-end">
+          ${icon('timer')} Saída agora
+        </button>
+        <button type="button" class="btn btn--ghost btn--xs" data-action="add-session">
+          ${icon('plus')} Turno
+        </button>
+        <button type="button" class="btn btn--ghost btn--xs" data-action="repeat-last">
+          ${icon('repeat')} Repetir último dia
+        </button>
       </div>
 
-      <div class="field">
-        <span>Comprovante</span>
+      <details class="advanced">
+        <summary>Pausas e almoço</summary>
+        ${pausesFieldHTML(pausas)}
+        <button type="button" class="link-btn" data-action="add-pause">+ Adicionar pausa</button>
+      </details>
+
+      <details class="advanced">
+        <summary>Comprovante e descrição</summary>
         <div class="photo-field" id="photoField">${photoFieldHTML()}</div>
         <input type="file" id="pointPhoto" accept="image/*" hidden>
-      </div>
+        <label class="field">
+          <span>Descrição do registro <small>(opcional)</small></span>
+          <textarea name="descricao" id="pointDescricao" maxlength="240" placeholder="Ex.: conferência de carga no pátio...">${esc(
+            values.descricao || ''
+          )}</textarea>
+        </label>
+      </details>
 
-      <label class="field">
-        <span>Descrição do registro <small>(opcional)</small></span>
-        <textarea name="descricao" id="pointDescricao" maxlength="240" placeholder="Ex.: conferência de carga no pátio, troca de turno...">${esc(
-          values.descricao || ''
-        )}</textarea>
-      </label>
-
-      <div class="calc-strip is-muted" id="calcPreview" aria-live="polite"></div>
+      <div class="calc-inline" id="calcPreview" aria-live="polite"></div>
 
       <p class="form-error" id="pointError" role="alert" hidden>
         ${icon('alert')}<span></span>
@@ -1614,23 +2345,61 @@ function removeSession(pairIndex) {
   hidePointError();
 }
 
-function stampNow() {
+function readPausasFromForm() {
+  const form = els.reportContent.querySelector('#pointForm');
+  if (!form) return [];
+  const pauses = Array.from(form.querySelectorAll('.pause-row')).map((row) => ({
+    start: row.querySelector('[data-pausa-start]')?.value || '',
+    end: row.querySelector('[data-pausa-end]')?.value || '',
+    label: row.querySelector('.pause-row__label')?.textContent || 'Pausa',
+  }));
+  return normalizePauseList(pauses);
+}
+
+function paintPauses() {
+  const field = els.reportContent.querySelector('#pausesField');
+  if (!field) return;
+  field.outerHTML = pausesFieldHTML(formPausas(null));
+  updateCalcPreview();
+}
+
+function addPause() {
+  const list = formPausas(null);
+  list.push({ start: '', end: '', label: 'Pausa' });
+  pointDraft.pausas = list;
+  paintPauses();
+  hidePointError();
+}
+
+function removePause(index) {
+  const list = formPausas(null).filter((_, itemIndex) => itemIndex !== Number(index));
+  pointDraft.pausas = list;
+  paintPauses();
+  hidePointError();
+}
+
+function stampField(role) {
   const form = els.reportContent.querySelector('#pointForm');
   if (!form) return;
 
-  let empty = Array.from(form.querySelectorAll('[data-batida]')).find((input) => !input.value);
+  const firstStart = form.querySelector('[data-batida="0"]');
+  const firstEnd = form.querySelector('[data-batida="1"]');
 
-  if (!empty) {
-    addSession();
-    empty = Array.from(form.querySelectorAll('[data-batida]')).find((input) => !input.value);
+  if (role === 'start') {
+    if (!firstStart) addSession();
+    const target = form.querySelector('[data-batida="0"]');
+    if (target) target.value = currentTime();
+  } else {
+    if (!firstEnd) addSession();
+    const target = form.querySelector('[data-batida="1"]');
+    if (target) target.value = currentTime();
   }
 
-  if (!empty) return;
-  empty.value = currentTime();
   pointDraft.batidas = readBatidasFromForm();
   updateCalcPreview();
   hidePointError();
-  empty.focus({ preventScroll: true });
+  const focus = role === 'start' ? firstStart : firstEnd;
+  if (focus && focus.isConnected) focus.focus({ preventScroll: true });
 }
 
 function repeatLastDay() {
@@ -1656,8 +2425,7 @@ function repeatLastDay() {
 }
 
 function pointPanelHTML(person) {
-  return `
-    <section class="panel point-panel" id="pointPanel" aria-labelledby="pointTitle">
+  const head = `
       <div class="point-head">
         <div>
           <p class="eyebrow">Jornada</p>
@@ -1677,12 +2445,39 @@ function pointPanelHTML(person) {
           </button>
         </div>
       </div>
+  `;
 
+  if (!canEdit()) {
+    return `
+      <section class="panel point-panel" id="pointPanel" aria-labelledby="pointTitle">
+        ${head}
+        <div class="readonly-box">
+          ${icon('lock')}
+          <div>
+            <strong>Permissão de leitura</strong>
+            <span>Você pode consultar os registros do mês, mas não criar, editar ou remover.</span>
+          </div>
+        </div>
+        <div class="records-panel">
+          <div class="records-head">
+            <div>
+              <p class="eyebrow">Histórico</p>
+              <h4>Registros do mês</h4>
+            </div>
+            <span class="count-pill" id="recordCount"></span>
+          </div>
+          <div class="records-list" id="pointList"></div>
+        </div>
+      </section>
+    `;
+  }
+
+  return `
+    <section class="panel point-panel" id="pointPanel" aria-labelledby="pointTitle">
+      ${head}
       <div class="summary-grid" id="pointSummary"></div>
-
       <div class="point-workspace">
         ${pointFormHTML(person)}
-
         <div class="records-panel">
           <div class="records-head">
             <div>
@@ -1737,9 +2532,13 @@ function reportSkeletonHTML(person) {
               <p class="eyebrow">Relatório</p>
               <h3 id="infoTitle">Dados do conferente</h3>
             </div>
-            <button type="button" class="btn btn--ghost btn--sm" data-action="edit-person">
+            ${
+              canEdit()
+                ? `<button type="button" class="btn btn--ghost btn--sm" data-action="edit-person">
               ${icon('pencil')} Editar
-            </button>
+            </button>`
+                : ''
+            }
           </div>
           <dl class="info-list">
             <div class="info-row">
@@ -1898,6 +2697,9 @@ function syncScrollLock() {
 
 function openOverlay(overlay, focusSelector = null) {
   if (!overlay) return;
+  if (overlay.id !== 'logsOverlay') {
+    audit('ui_panel_open', { panel: overlay.id || 'overlay' }, 'interface');
+  }
 
   if (overlay.__closeTimer) {
     window.clearTimeout(overlay.__closeTimer);
@@ -1920,6 +2722,9 @@ function openOverlay(overlay, focusSelector = null) {
 
 function closeOverlay(overlay) {
   if (!overlay || overlay.hidden) return;
+  if (overlay.id !== 'logsOverlay') {
+    audit('ui_panel_close', { panel: overlay.id || 'overlay' }, 'interface');
+  }
 
   overlay.classList.remove('is-open');
   syncScrollLock();
@@ -1956,10 +2761,11 @@ document.querySelectorAll('[data-close]').forEach((button) => {
     if (button.dataset.close === 'person') closeOverlay(els.personOverlay);
     if (button.dataset.close === 'photo') closeOverlay(els.photoOverlay);
     if (button.dataset.close === 'cloud') closeOverlay(els.cloudOverlay);
+    if (button.dataset.close === 'logs') closeOverlay(els.logsOverlay);
   });
 });
 
-[els.reportOverlay, els.personOverlay, els.photoOverlay, els.cloudOverlay].forEach((overlay) => {
+[els.reportOverlay, els.personOverlay, els.photoOverlay, els.cloudOverlay, els.logsOverlay].forEach((overlay) => {
   overlay.addEventListener('click', (event) => {
     if (event.target === overlay) closeOverlay(overlay);
   });
@@ -2038,7 +2844,7 @@ function openReport(personId) {
   };
 
   editingPointId = null;
-  pointDraft = { photo: null, photoName: null, batidas: null };
+  pointDraft = { photo: null, photoName: null, batidas: null, pausas: null };
 
   renderReport();
   const modal = els.reportOverlay.querySelector('.report-modal');
@@ -2050,6 +2856,11 @@ function changeReportMonth(delta) {
   const target = new Date(reportView.year, reportView.month + delta, 1);
   reportView.year = target.getFullYear();
   reportView.month = target.getMonth();
+  audit('ui_month_navigate', {
+    year: reportView.year,
+    month: reportView.month,
+    delta,
+  });
   updateReportMonth();
 
   const selector = delta < 0 ? '[data-action="prev-month"]' : '[data-action="next-month"]';
@@ -2077,9 +2888,114 @@ function clearCalendarDay(person, key) {
   state.tombstones.days[`${person.id}|${key}`] = nowIso();
 }
 
+function clearAutoSubstitute(person, key) {
+  if (!person) return;
+  const day = normalizeCalendarDay(person.calendar[key]);
+  if (day && day.autoSubstitute) {
+    delete person.calendar[key];
+    state.tombstones.days[`${person.id}|${key}`] = nowIso();
+  }
+}
+
+function markVacationRange(person, start, end) {
+  if (!person) return false;
+
+  start = String(start || '');
+  end = String(end || '');
+
+  if (!isDateKey(start) || !isDateKey(end)) {
+    toast('Informe uma data inicial e uma final válidas.', 'error', 3600);
+    return false;
+  }
+
+  if (end < start) {
+    toast('A data final não pode ser anterior à inicial.', 'error', 3600);
+    return false;
+  }
+
+  const startDate = parseDateKey(start);
+  const endDate = parseDateKey(end);
+  const days = Math.round((endDate - startDate) / 86400000) + 1;
+
+  if (days > 60) {
+    toast('O período de férias deve ter no máximo 60 dias.', 'error', 3600);
+    return false;
+  }
+
+  if ((person.points || []).some((point) => point.date >= start && point.date <= end)) {
+    toast('Existem pontos neste período. Remova-os antes de marcar férias.', 'error', 3800);
+    return false;
+  }
+
+  for (let index = 0; index < days; index += 1) {
+    const date = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + index);
+    const key = dateKey(date);
+    const existing = normalizeCalendarDay(person.calendar[key]);
+    if (existing && existing.status === 'substitution' && existing.substitute) {
+      clearAutoSubstitute(getPerson(existing.substitute), key);
+    }
+    setCalendarDay(person, key, {
+      status: 'vacation',
+      abono: false,
+      holiday: false,
+      substitute: null,
+      autoSubstitute: false,
+    });
+  }
+
+  return true;
+}
+
+function markSubstitution(person, key, substituteId) {
+  if (!person) return false;
+
+  substituteId = String(substituteId || '');
+  const target = getPerson(substituteId);
+
+  if (!target || substituteId === person.id) {
+    toast('Escolha um conferente válido.', 'error', 3600);
+    return false;
+  }
+
+  const hasPoint = person.id === 'me' && (person.points || []).some((point) => point.date === key);
+  if (hasPoint) {
+    toast('Este dia tem registro de ponto. Remova o ponto para marcar substituição.', 'error', 3800);
+    return false;
+  }
+
+  setCalendarDay(person, key, {
+    status: 'substitution',
+    substitute: substituteId,
+    abono: false,
+    holiday: false,
+    autoSubstitute: false,
+  });
+
+  const substituteDay = normalizeCalendarDay(target.calendar[key]);
+  const targetHasPoint = (target.points || []).some((point) => point.date === key);
+
+  if (!targetHasPoint) {
+    target.calendar[key] = {
+      status: 'work',
+      abono: false,
+      holiday: Boolean(substituteDay && substituteDay.holiday),
+      substitute: null,
+      autoSubstitute: true,
+      at: nowIso(),
+    };
+  }
+
+  return true;
+}
+
 function applyCalendarMode(key, mode) {
   const person = getPerson(reportView.id);
   if (!person || !key) return;
+
+  if (!canEdit()) {
+    toast('Você tem permissão apenas de visualização.', 'info', 3200);
+    return;
+  }
 
   const hasPoint =
     person.id === 'me' && (person.points || []).some((point) => point.date === key);
@@ -2093,8 +3009,15 @@ function applyCalendarMode(key, mode) {
       toast('Este dia já está sem marcação.', 'success', 2400);
       return;
     }
+    if (current.status === 'substitution' && current.substitute) {
+      clearAutoSubstitute(getPerson(current.substitute), key);
+    }
     clearCalendarDay(person, key);
   } else if (mode === 'holiday') {
+    if (status === 'vacation' || status === 'substitution') {
+      toast('Remova a férias ou a substituição para marcar um feriado/DSR.', 'error', 3600);
+      return;
+    }
     const nextHoliday = !holiday;
     if (!nextHoliday && !status && !hasPoint) {
       clearCalendarDay(person, key);
@@ -2103,39 +3026,163 @@ function applyCalendarMode(key, mode) {
         status: status || (hasPoint ? 'work' : 'off'),
         abono,
         holiday: nextHoliday,
+        substitute: current ? current.substitute : null,
+        autoSubstitute: Boolean(current && current.autoSubstitute),
       });
     }
-  } else {
+  } else if (mode === 'vacation') {
     if (hasPoint) {
-      toast(
-        'Este dia tem registro de ponto. Remova o ponto para marcar folga.',
-        'error',
-        3400
-      );
+      toast('Este dia tem registro de ponto. Remova o ponto para marcar férias.', 'error', 3800);
       return;
     }
-
-    if (mode === 'work') {
-      const alreadyWork = status === 'work' && !holiday && !abono;
-      if (alreadyWork) clearCalendarDay(person, key);
-      else setCalendarDay(person, key, { status: 'work', abono: false, holiday });
-    } else if (mode === 'off') {
-      const alreadyOff = status === 'off' && !abono && !holiday;
-      if (alreadyOff) clearCalendarDay(person, key);
-      else setCalendarDay(person, key, { status: 'off', abono: false, holiday });
-    } else if (mode === 'abono') {
-      const alreadyAbono = status === 'off' && abono;
-      if (alreadyAbono) clearCalendarDay(person, key);
-      else setCalendarDay(person, key, { status: 'off', abono: true, holiday });
+    if (status === 'substitution' && current.substitute) {
+      clearAutoSubstitute(getPerson(current.substitute), key);
     }
+    if (status === 'vacation' && !current.substitute) {
+      clearCalendarDay(person, key);
+    } else {
+      setCalendarDay(person, key, {
+        status: 'vacation',
+        abono: false,
+        holiday: false,
+        substitute: null,
+        autoSubstitute: false,
+      });
+    }
+  } else if (mode === 'substitution') {
+    if (person.id === 'me') {
+      if (hasPoint) {
+        toast('Este dia tem registro de ponto. Remova o ponto para marcar férias.', 'error', 3800);
+        return;
+      }
+      if (status === 'vacation' && !current.substitute) {
+        clearCalendarDay(person, key);
+      } else {
+        setCalendarDay(person, key, {
+          status: 'vacation',
+          abono: false,
+          holiday: false,
+          substitute: null,
+          autoSubstitute: false,
+        });
+      }
+    } else {
+      const select = els.reportContent.querySelector('#substituteSelect');
+      const substituteId = select ? String(select.value || '') : '';
+      if (!substituteId) {
+        toast('Escolha a pessoa que vai substituir.', 'error', 3200);
+        return;
+      }
+      if (!markSubstitution(person, key, substituteId)) return;
+      persist();
+      updateReportMonth();
+      renderCards();
+      const button = els.reportContent.querySelector(`.cal-day[data-day="${key}"]`);
+      if (button) button.focus({ preventScroll: true });
+      toast(`Substituição marcada: ${person.name} cedeu a ${getPerson(substituteId).name}.`, 'success', 3800);
+      return;
+    }
+  } else if (mode === 'work') {
+    if (hasPoint) {
+      toast('Este dia tem registro de ponto. Remova o ponto para marcar folga.', 'error', 3400);
+      return;
+    }
+    if (status === 'substitution' && current.substitute) {
+      clearAutoSubstitute(getPerson(current.substitute), key);
+    }
+    const alreadyWork = status === 'work' && !holiday && !abono;
+    if (alreadyWork) clearCalendarDay(person, key);
+    else setCalendarDay(person, key, { status: 'work', abono: false, holiday });
+  } else if (mode === 'off') {
+    if (hasPoint) {
+      toast('Este dia tem registro de ponto. Remova o ponto para marcar folga.', 'error', 3400);
+      return;
+    }
+    if (status === 'substitution' && current.substitute) {
+      clearAutoSubstitute(getPerson(current.substitute), key);
+    }
+    const alreadyOff = status === 'off' && !abono && !holiday;
+    if (alreadyOff) clearCalendarDay(person, key);
+    else setCalendarDay(person, key, { status: 'off', abono: false, holiday });
+  } else if (mode === 'abono') {
+    if (hasPoint) {
+      toast('Este dia tem registro de ponto. Remova o ponto para marcar abono.', 'error', 3400);
+      return;
+    }
+    if (status === 'substitution' && current.substitute) {
+      clearAutoSubstitute(getPerson(current.substitute), key);
+    }
+    const alreadyAbono = status === 'off' && abono;
+    if (alreadyAbono) clearCalendarDay(person, key);
+    else setCalendarDay(person, key, { status: 'off', abono: true, holiday });
   }
 
   persist();
+  audit('calendar_changed', {
+    personId: person.id,
+    person: person.name,
+    day: key,
+    mode,
+  });
   updateReportMonth();
   renderCards();
 
   const button = els.reportContent.querySelector(`.cal-day[data-day="${key}"]`);
   if (button) button.focus({ preventScroll: true });
+}
+
+function applyVacationRange() {
+  const person = getPerson(reportView.id);
+  if (!person) return;
+
+  if (!canEdit()) {
+    toast('Você tem permissão apenas de visualização.', 'info', 3200);
+    return;
+  }
+
+  const start = els.reportContent.querySelector('#vacationStart');
+  const end = els.reportContent.querySelector('#vacationEnd');
+  if (!start || !end) return;
+
+  if (!markVacationRange(person, start.value, end.value)) return;
+
+  persist();
+  audit('vacation_range', {
+    personId: person.id,
+    person: person.name,
+    start: start.value,
+    end: end.value,
+  });
+  updateReportMonth();
+  renderCards();
+  toast(`Férias marcadas de ${formatDateShort(start.value)} a ${formatDateShort(end.value)}.`, 'success', 3800);
+}
+
+function applySubstitutionFromForm() {
+  const person = getPerson(reportView.id);
+  if (!person) return;
+
+  if (!canEdit()) {
+    toast('Você tem permissão apenas de visualização.', 'info', 3200);
+    return;
+  }
+
+  const select = els.reportContent.querySelector('#substituteSelect');
+  const dateInput = els.reportContent.querySelector('#substituteDate');
+  if (!select || !dateInput) return;
+
+  if (!markSubstitution(person, dateInput.value, select.value)) return;
+
+  persist();
+  audit('substitution_created', {
+    personId: person.id,
+    person: person.name,
+    date: dateInput.value,
+    substitute: select.value,
+  });
+  updateReportMonth();
+  renderCards();
+  toast(`Substituição marcada para ${formatDateShort(dateInput.value)}.`, 'success', 3800);
 }
 
 function beginPointEdit(pointId) {
@@ -2144,9 +3191,10 @@ function beginPointEdit(pointId) {
 
   editingPointId = record.id;
   pointDraft = {
-    photo: record.photo || null,
+    photo: getPointPhoto(record),
     photoName: record.photoName || null,
     batidas: normalizeBatidas(record.batidas),
+    pausas: normalizePauseList(record.pausas),
   };
 
   const recordDate = parseDateKey(record.date);
@@ -2154,12 +3202,22 @@ function beginPointEdit(pointId) {
   reportView.month = recordDate.getMonth();
 
   renderReport();
+  expandPointDetails();
   scrollToPointForm(true);
+}
+
+function expandPointDetails() {
+  if (!els.reportContent) return;
+  Array.from(els.reportContent.querySelectorAll('#pointForm details')).forEach((block) => {
+    const text = block.textContent || '';
+    if (/pausas e almoço/i.test(text) && (pointDraft.pausas || []).length) block.open = true;
+    if (/comprovante/i.test(text) && pointDraft.photo) block.open = true;
+  });
 }
 
 function cancelPointEdit() {
   editingPointId = null;
-  pointDraft = { photo: null, photoName: null, batidas: null };
+  pointDraft = { photo: null, photoName: null, batidas: null, pausas: null };
   renderReport();
   scrollToPointForm(false);
 }
@@ -2178,9 +3236,11 @@ function hidePointError() {
   if (error) error.hidden = true;
 }
 
-function savePoint() {
+async function savePoint() {
   const form = els.reportContent.querySelector('#pointForm');
   if (!form) return;
+
+  if (!requireEdit('salvar registros de ponto')) return;
 
   if (photoBusy) {
     showPointError('Aguarde o processamento da foto terminar.');
@@ -2196,6 +3256,7 @@ function savePoint() {
   }
 
   const batidas = readBatidasFromForm().filter(Boolean);
+  const pausas = readPausasFromForm();
 
   if (!batidas.length) {
     showPointError('Preencha pelo menos o horário de entrada.');
@@ -2207,7 +3268,7 @@ function savePoint() {
     return;
   }
 
-  const metrics = calculatePoint({ batidas });
+  const metrics = calculatePoint({ batidas, pausas });
   if (metrics.status === 'error' || metrics.status === 'incomplete') {
     showPointError(metrics.message);
     return;
@@ -2225,18 +3286,24 @@ function savePoint() {
   }
 
   const wasEditing = Boolean(editingPointId);
+  const hadPhoto = Boolean(pointDraft.photo);
   const descricao = String(data.get('descricao') || '').trim().slice(0, 240);
 
   const record = {
     id: editingPointId || uid(),
     date,
     batidas,
+    pausas,
     descricao,
-    photo: pointDraft.photo || null,
-    photoName: pointDraft.photoName || null,
-    hasPhoto: Boolean(pointDraft.photo),
+    hasPhoto: hadPhoto,
     updatedAt: nowIso(),
   };
+
+  if (hadPhoto) {
+    await savePointPhoto(record.id, pointDraft.photo, pointDraft.photoName);
+  } else if (wasEditing) {
+    await deletePointPhoto(record.id);
+  }
 
   if (wasEditing) {
     person.points = person.points.map((point) => (point.id === record.id ? record : point));
@@ -2245,12 +3312,27 @@ function savePoint() {
     if (person.points.length > 2000) person.points = person.points.slice(0, 2000);
   }
 
-  // O ponto passa a ser a fonte de verdade do dia — o selo de feriado/DSR permanece.
+  // O ponto passa a ser a fonte de verdade do dia — o selo de feriado/DSR
+  // permanece. Se o dia era uma substituição, remove o efeito no substituto.
   const existingDay = normalizeCalendarDay(person.calendar[date]);
+  if (existingDay && existingDay.status === 'substitution' && existingDay.substitute) {
+    const substitute = getPerson(existingDay.substitute);
+    const substituteDay = substitute && normalizeCalendarDay(substitute.calendar[date]);
+    if (
+      substituteDay &&
+      substituteDay.autoSubstitute &&
+      !(substitute.points || []).some((point) => point.date === date)
+    ) {
+      delete substitute.calendar[date];
+    }
+  }
+
   person.calendar[date] = {
     status: 'work',
     abono: false,
     holiday: Boolean(existingDay && existingDay.holiday),
+    substitute: null,
+    autoSubstitute: false,
     at: nowIso(),
   };
   delete state.tombstones.days[`${person.id}|${date}`];
@@ -2260,13 +3342,21 @@ function savePoint() {
   reportView.month = monthDate.getMonth();
 
   editingPointId = null;
-  pointDraft = { photo: null, photoName: null, batidas: null };
+  pointDraft = { photo: null, photoName: null, batidas: null, pausas: null };
 
   const saved = persist();
   renderCards();
   renderReport();
 
   if (saved) {
+    audit(wasEditing ? 'point_updated' : 'point_created', {
+      id: record.id,
+      date,
+      editing: wasEditing,
+      batidas: batidas.length,
+      pausas: pausas.length,
+      hasPhoto: hadPhoto,
+    });
     toast(wasEditing ? 'Registro de ponto atualizado.' : 'Ponto registrado com sucesso.');
   }
 }
@@ -2279,9 +3369,11 @@ function deletePoint(pointId) {
     title: 'Remover este ponto?',
     message: `O registro de ${formatDateShort(
       record.date
-    )} e a foto anexada serão removidos definitivamente.`,
+    )}${getPointPhoto(record) ? ' e a foto anexada' : ''} será removido definitivamente.`,
     confirmLabel: 'Remover ponto',
-    onConfirm: () => {
+    onConfirm: async () => {
+      const hadPhoto = Boolean(getPointPhoto(pointId));
+      await deletePointPhoto(pointId);
       const removed = (state.me.points || []).find((point) => point.id === pointId);
       state.me.points = state.me.points.filter((point) => point.id !== pointId);
       state.tombstones.points[pointId] = nowIso();
@@ -2297,10 +3389,15 @@ function deletePoint(pointId) {
 
       if (editingPointId === pointId) {
         editingPointId = null;
-        pointDraft = { photo: null, photoName: null, batidas: null };
+        pointDraft = { photo: null, photoName: null, batidas: null, pausas: null };
       }
 
       persist();
+      audit('point_deleted', {
+        id: pointId,
+        date: removed?.date || null,
+        hasPhoto: hadPhoto,
+      });
       renderCards();
 
       if (!els.reportOverlay.hidden) {
@@ -2317,13 +3414,14 @@ function deletePoint(pointId) {
 
 function openPointPhoto(pointId) {
   const record = (state.me.points || []).find((point) => point.id === pointId);
-  if (!record || !record.photo) return;
+  const data = getPointPhoto(record) || (record && record.photo);
+  if (!record || !data) return;
 
   const metrics = calculatePoint(record);
   const workedLabel = metrics.status === 'ok' ? formatMinutes(metrics.worked) : '—';
 
   els.photoTitle.textContent = `Ponto de ${formatDateShort(record.date)}`;
-  els.photoImg.src = record.photo;
+  els.photoImg.src = data;
   els.photoImg.alt = `Comprovante do ponto de ${formatDateShort(record.date)}`;
   const timesLabel = (record.batidas || []).filter(Boolean).join(' → ') || '—';
   els.photoMeta.innerHTML = `
@@ -2333,7 +3431,7 @@ function openPointPhoto(pointId) {
   `;
   els.photoDesc.textContent = record.descricao || '';
   els.photoDesc.hidden = !record.descricao;
-  els.photoDownload.href = record.photo;
+  els.photoDownload.href = data;
   els.photoDownload.download = `ponto-${record.date}.jpg`;
 
   openOverlay(els.photoOverlay, '[data-close="photo"]');
@@ -2366,11 +3464,25 @@ function handleReportClick(event) {
 
   if (action === 'cal-mode') {
     calendarMode = trigger.dataset.mode || 'work';
+    audit('ui_calendar_mode', {
+      mode: calendarMode,
+      person: reportView.id,
+    });
     updateReportMonth();
     const control = els.reportContent.querySelector(
       `[data-action="cal-mode"][data-mode="${calendarMode}"]`
     );
     if (control) control.focus({ preventScroll: true });
+    return;
+  }
+
+  if (action === 'apply-vacation') {
+    applyVacationRange();
+    return;
+  }
+
+  if (action === 'apply-substitution') {
+    applySubstitutionFromForm();
     return;
   }
 
@@ -2411,6 +3523,16 @@ function handleReportClick(event) {
 
   if (action === 'remove-session') {
     removeSession(Number(trigger.dataset.pair));
+    return;
+  }
+
+  if (action === 'stamp-start') {
+    stampField('start');
+    return;
+  }
+
+  if (action === 'stamp-end') {
+    stampField('end');
     return;
   }
 
@@ -2541,6 +3663,11 @@ function showPersonError(message) {
 }
 
 function openPersonModal(personId = null) {
+  if (!canEdit()) {
+    toast('Você tem permissão apenas de visualização.', 'info', 3200);
+    return;
+  }
+
   const person = personId ? getPerson(personId) : null;
   if (personId && !person) return;
 
@@ -2569,6 +3696,8 @@ function openPersonModal(personId = null) {
 
 function handlePersonSubmit(event) {
   event.preventDefault();
+
+  if (!requireEdit('editar conferentes')) return;
 
   const name = els.personName.value.trim().replace(/\s+/g, ' ');
   const cargo = els.personCargo.value.trim().replace(/\s+/g, ' ');
@@ -2615,6 +3744,14 @@ function handlePersonSubmit(event) {
   }
 
   const saved = persist();
+  if (saved) {
+    audit(existing ? 'person_updated' : 'person_created', {
+      id: targetId,
+      name,
+      cargo,
+      turno,
+    });
+  }
   renderCards();
 
   const reportNeedsRefresh = !els.reportOverlay.hidden && reportView.id === targetId;
@@ -2645,6 +3782,7 @@ els.personName.addEventListener('input', updateFormAvatar);
 });
 
 els.deletePerson.addEventListener('click', () => {
+  if (!requireEdit('remover conferente')) return;
   const person = getPerson(editingPersonId);
   if (!person || person.id === 'me') return;
 
@@ -2656,6 +3794,7 @@ els.deletePerson.addEventListener('click', () => {
       state.people = state.people.filter((item) => item.id !== person.id);
       state.tombstones.people[person.id] = nowIso();
       persist();
+      audit('person_deleted', { id: person.id, name: person.name });
       renderCards();
 
       if (reportView.id === person.id) {
@@ -2783,6 +3922,139 @@ function cloudStatusLabel() {
   return { text: 'Nuvem', state: 'ok' };
 }
 
+function showCloudNotice(message) {
+  if (!els.cloudNotice) return;
+  els.cloudNotice.textContent = message || '';
+  els.cloudNotice.hidden = !message;
+}
+
+function hideCloudNotice() {
+  if (!els.cloudNotice) return;
+  els.cloudNotice.hidden = true;
+  els.cloudNotice.textContent = '';
+}
+
+function membersAreAdmin() {
+  return Boolean(currentProfile && currentProfile.role === 'admin');
+}
+
+function renderMembersList(profiles) {
+  if (!els.membersList) return;
+
+  const meId = cloud && cloud.isSignedIn() && cloud.getUser() ? cloud.getUser().id : null;
+
+  els.membersList.innerHTML = (profiles || [])
+    .map((profile) => {
+      const isMe = profile.id === meId;
+      const confirmed = Boolean(profile.email_confirmed_at);
+      const email = profile.email || 'Sem e-mail';
+
+      const displayName = profile.display_name || email;
+        const secondaryEmail =
+          profile.display_name && profile.display_name !== email ? email : '';
+
+        return `<div class="member-row${isMe ? ' is-me' : ''}">
+        <div class="member-row__info">
+          <strong>${esc(displayName)}${
+            isMe ? ' <span class="tag tag--sm">você</span>' : ''
+          }</strong>
+          <span>${
+            secondaryEmail ? `${esc(secondaryEmail)} · ` : ''
+          }${confirmed ? 'E-mail confirmado' : 'Aguardando confirmação de e-mail'} · entrou em ${formatDateShort(
+            profile.created_at
+          )}</span>
+        </div>
+        <div class="member-row__actions">
+          <select
+            class="role-select"
+            data-member-role="${esc(profile.id)}"
+            aria-label="Cargo de ${esc(email)}"
+          >${roleOptions(profile.role)}</select>
+          ${
+            confirmed
+              ? ''
+              : `<button
+            type="button"
+            class="btn btn--ghost btn--xs"
+            data-resend-confirmation="${esc(profile.id)}"
+            data-resend-email="${esc(profile.email || '')}"
+          >Reenviar e-mail</button>`
+          }
+        </div>
+      </div>`;
+    })
+    .join('');
+}
+
+async function renderMembers(force = false) {
+  if (!els.membersBox) return;
+
+  const configured = Boolean(cloud && cloud.isConfigured());
+  const signed = Boolean(cloud && cloud.isSignedIn());
+  const admin = membersAreAdmin();
+
+  els.membersBox.hidden = !configured || !signed || !admin;
+  if (!admin || !configured || !signed) return;
+
+  if (!force && membersLoaded) return;
+  membersLoaded = true;
+
+  if (!els.membersList) return;
+
+  try {
+    const profiles = await cloud.listProfiles();
+    renderMembersList(profiles);
+  } catch (error) {
+    els.membersList.innerHTML = `<p class="form-error">${esc(
+      error.message || 'Não foi possível carregar os membros.'
+    )}</p>`;
+    membersLoaded = false;
+  }
+}
+
+if (els.membersList && !els.membersList.__delegation) {
+  els.membersList.__delegation = true;
+
+  els.membersList.addEventListener('change', async (event) => {
+    const select = event.target.closest('[data-member-role]');
+    if (!select || !cloud) return;
+
+    const id = select.dataset.memberRole;
+    const role = select.value;
+    select.disabled = true;
+
+    try {
+      await cloud.setMemberRole(id, role);
+      const profile = await refreshProfile();
+      if (profile) applyProfile(profile);
+      renderMembers(true);
+      toast('Cargo atualizado.');
+    } catch (error) {
+      select.disabled = false;
+      showCloudError(error.message || 'Não foi possível alterar o cargo.');
+    }
+  });
+
+  els.membersList.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-resend-confirmation]');
+    if (!button || !cloud) return;
+
+    button.disabled = true;
+    try {
+      await cloud.resendConfirmation(button.dataset.resendEmail || '');
+      toast('Solicite um novo e-mail de confirmação para o membro.', 'success');
+    } catch (error) {
+      toast(error.message || 'Não foi possível reenviar o e-mail.', 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+if (els.membersRefresh) {
+  els.membersRefresh.addEventListener('click', () => renderMembers(true));
+}
+
 function renderCloudUI() {
   const info = cloudStatusLabel();
 
@@ -2822,6 +4094,240 @@ function renderCloudUI() {
       : 'Ainda não sincronizou';
   }
   if (els.cloudSyncNow) els.cloudSyncNow.disabled = !signed || sync.busy;
+
+  if (els.pendingNotice) {
+    const role = signed && currentProfile ? currentProfile.role : null;
+    const messages = {
+      viewer:
+        'Sua conta tem permissão de leitura. Peça ao administrador para liberar a edição.',
+      editor: 'Sua conta pode criar e editar registros.',
+      admin: 'Sua conta é administradora e pode gerenciar membros e cargos.',
+      pending: 'Sua conta aguarda aprovação do administrador.',
+    };
+    els.pendingNotice.hidden = !role;
+    if (messages[role]) els.pendingNotice.textContent = messages[role];
+  }
+
+  if (els.logsButton) {
+    els.logsButton.hidden = !(currentProfile && currentProfile.role === 'admin');
+  }
+  if (els.logsOverlay && currentProfile?.role !== 'admin') {
+    closeOverlay(els.logsOverlay);
+  }
+
+  if (els.membersBox && membersAreAdmin()) renderMembers();
+}
+
+const LOG_ACTION_LABELS = {
+  login: 'Login',
+  account_created: 'Criação de conta',
+  point_created: 'Ponto criado',
+  point_updated: 'Ponto editado',
+  point_deleted: 'Ponto removido',
+  punch_added: 'Batida rápida',
+  person_created: 'Conferente criado',
+  person_updated: 'Conferente editado',
+  person_deleted: 'Conferente removido',
+  calendar_changed: 'Calendário alterado',
+  vacation_range: 'Férias marcadas',
+  substitution_created: 'Substituição marcada',
+  export_json: 'Exportação JSON',
+  export_csv: 'Exportação CSV',
+  data_imported: 'Backup importado',
+  ui_click: 'Clique na interface',
+  ui_change: 'Alteração na interface',
+  ui_panel_open: 'Painel aberto',
+  ui_panel_close: 'Painel fechado',
+  ui_month_navigate: 'Navegação de mês',
+  ui_calendar_mode: 'Modo do calendário',
+};
+
+const LOG_CATEGORY_LABELS = {
+  auth: 'Login/conta',
+  jornada: 'Jornada',
+  interface: 'Interface',
+  admin: 'Administração',
+  sistema: 'Sistema',
+  app: 'App',
+};
+
+function logActionLabel(action) {
+  return LOG_ACTION_LABELS[action] || action || 'Evento';
+}
+
+function logCategoryLabel(category) {
+  return LOG_CATEGORY_LABELS[category] || category || 'App';
+}
+
+function logTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+function filteredLogs() {
+  const query = String(els.logsFilter?.value || '').trim().toLowerCase();
+  if (!query) return logsRows;
+  return logsRows.filter((row) => {
+    const details = row.details && typeof row.details === 'object' ? JSON.stringify(row.details) : '';
+    const haystack = `${logActionLabel(row.action)} ${row.user_email || ''} ${row.category || ''} ${details}`.toLowerCase();
+    return haystack.includes(query);
+  });
+}
+
+function logSummary(row, details) {
+  const action = row.action || '';
+  if (action === 'login' || action === 'account_created') {
+    return details.user_email || row.user_email || 'Conta';
+  }
+  if (action === 'point_created' || action === 'point_updated' || action === 'point_deleted') {
+    const verb = action === 'point_deleted' ? 'removido' : details.editing ? 'editado' : 'criado';
+    return `${details.date || 'data desconhecida'} · ${verb}${details.hasPhoto ? ' · com foto' : ''}`;
+  }
+  if (action === 'punch_added') {
+    return `${details.date || ''} · ${details.time || ''}${details.created ? ' · nova batida' : ' · batida adicionada'}`;
+  }
+  if (action === 'person_created' || action === 'person_updated' || action === 'person_deleted') {
+    return details.name || 'Conferente';
+  }
+  if (action === 'calendar_changed') {
+    return `${details.day || ''} · ${details.mode || 'alteração'} · ${details.person || ''}`;
+  }
+  if (action === 'vacation_range') return `${details.start || ''} a ${details.end || ''}`;
+  if (action === 'substitution_created') return `${details.date || ''} · ${details.person || ''}`;
+  if (action === 'export_json' || action === 'export_csv') return details.format || 'exportação';
+  if (action === 'data_imported') return 'Backup importado e mesclado';
+  if (action === 'ui_click' || action === 'ui_change') return details.label || 'Interface';
+  if (action === 'ui_panel_open' || action === 'ui_panel_close') return details.panel || 'Painel';
+  if (action === 'ui_month_navigate') {
+    return `${details.year || ''}/${String(details.month || '').padStart(2, '0')}`;
+  }
+  if (action === 'ui_calendar_mode') return `Modo ${details.mode || ''}`;
+  const keys = Object.keys(details);
+  if (!keys.length) return 'Sem detalhes';
+  return JSON.stringify(details);
+}
+
+function logRowHTML(row) {
+  const details = row.details && typeof row.details === 'object' ? row.details : {};
+  const summary = logSummary(row, details);
+  const safeSummary = summary.length > 240 ? `${summary.slice(0, 237)}...` : summary;
+  const user = row.user_email || (row.user_id ? String(row.user_id).slice(0, 10) : 'Sistema');
+
+  return `<article class="log-row">
+    <div class="log-row__top">
+      <span class="log-row__time">${esc(logTime(row.created_at))}</span>
+      <span class="log-row__action">${esc(logActionLabel(row.action))}</span>
+      <span class="log-row__user" title="${esc(row.user_email || row.user_id || 'Sistema')}">${esc(user)}</span>
+      <span class="log-row__cat">${esc(logCategoryLabel(row.category))}</span>
+    </div>
+    <div class="log-row__summary">${esc(safeSummary)}</div>
+    <details class="log-row__raw"><summary>Detalhes</summary><pre>${esc(
+      JSON.stringify(details, null, 2)
+    )}</pre></details>
+  </article>`;
+}
+
+function renderLogs() {
+  if (!els.logsList) return;
+  const rows = filteredLogs();
+
+  if (!rows.length) {
+    els.logsList.innerHTML = `<p class="logs-empty">${
+      logsRows.length ? 'Nenhum evento corresponde ao filtro.' : 'Nenhum evento ainda.'
+    }</p>`;
+  } else {
+    els.logsList.innerHTML = rows.map(logRowHTML).join('');
+  }
+
+  const total = logsRows.length;
+
+  if (els.logsStatus) {
+    els.logsStatus.textContent = total
+      ? `${rows.length} de ${total} evento(s)${total >= 300 ? ' · mostrando os 300 mais recentes' : ''}`
+      : 'Nenhum evento registrado.';
+  }
+  if (els.logsFoot) {
+    els.logsFoot.textContent = total
+      ? 'Log append-only no Supabase. A exportação inclui os eventos visíveis neste filtro.'
+      : 'Os eventos ficam salvos no Supabase.';
+  }
+}
+
+async function loadLogs() {
+  if (!cloud || !cloud.isConfigured() || !cloud.isSignedIn()) {
+    logsRows = [];
+    if (els.logsList) els.logsList.innerHTML = '<p class="logs-empty">Entre na conta para ver os logs.</p>';
+    if (els.logsStatus) els.logsStatus.textContent = 'Faça login para carregar os eventos.';
+    return;
+  }
+  if (!currentProfile || currentProfile.role !== 'admin') {
+    logsRows = [];
+    if (els.logsList) els.logsList.innerHTML = '<p class="logs-empty">Acesso restrito ao administrador.</p>';
+    if (els.logsStatus) els.logsStatus.textContent = 'Somente o administrador pode ver o log.';
+    return;
+  }
+
+  if (els.logsStatus) els.logsStatus.textContent = 'Carregando eventos...';
+  if (els.logsList) els.logsList.innerHTML = '<p class="logs-empty">Carregando eventos...</p>';
+
+  try {
+    logsRows = await cloud.listLogs(300);
+    renderLogs();
+  } catch (error) {
+    logsRows = [];
+    if (els.logsList) {
+      els.logsList.innerHTML = `<p class="logs-empty">${esc(
+        error.message || 'Não foi possível carregar os logs.'
+      )}</p>`;
+    }
+    if (els.logsStatus) els.logsStatus.textContent = 'Falha ao carregar os eventos.';
+  }
+}
+
+function openLogs() {
+  if (!currentProfile || currentProfile.role !== 'admin') {
+    toast('Acesso restrito ao administrador.', 'error');
+    return;
+  }
+  if (els.logsFilter) els.logsFilter.value = '';
+  logsRows = [];
+  loadLogs();
+  openOverlay(els.logsOverlay, '#logsRefresh');
+}
+
+function exportLogs() {
+  const rows = filteredLogs();
+  if (!rows.length) {
+    toast('Não há eventos para exportar.', 'info');
+    return;
+  }
+
+  const escapeCell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+  const lines = [['Data', 'Usuário', 'Ação', 'Categoria', 'Detalhes'].map(escapeCell).join(';')];
+
+  rows.forEach((row) => {
+    const details = row.details && typeof row.details === 'object' ? row.details : {};
+    lines.push(
+      [
+        logTime(row.created_at),
+        row.user_email || (row.user_id ? String(row.user_id) : 'Sistema'),
+        logActionLabel(row.action),
+        logCategoryLabel(row.category),
+        JSON.stringify(details),
+      ]
+        .map(escapeCell)
+        .join(';')
+    );
+  });
+
+  downloadFile(
+    `\ufeff${lines.join('\r\n')}`,
+    `jornada-log-${todayKey()}.csv`,
+    'text/csv;charset=utf-8'
+  );
+  toast('Log exportado em CSV.');
 }
 
 function timeOf(value) {
@@ -2923,12 +4429,14 @@ function attachPhotos(nextState, photoMap) {
   return nextState;
 }
 
-function applyState(nextState) {
+async function applyState(nextState) {
   state.version = STATE_VERSION;
   state.updatedAt = nextState.updatedAt || nowIso();
   state.me = nextState.me;
   state.people = nextState.people;
   state.tombstones = nextState.tombstones;
+
+  await adoptStatePhotos(state);
   persistLocal();
   renderCards();
 
@@ -2941,8 +4449,8 @@ function applyState(nextState) {
   renderCloudUI();
 }
 
-function cloudDoc() {
-  const photos = [];
+async function cloudDoc() {
+  const photos = collectPhotoEntries();
   const clonePerson = (person) => ({
     id: person.id,
     name: person.name,
@@ -2951,15 +4459,9 @@ function cloudDoc() {
     createdAt: person.createdAt || null,
     updatedAt: person.updatedAt || null,
     calendar: person.calendar,
-    points: (person.points || []).map((point) => {
-      const copy = Object.assign({}, point);
-      if (copy.photo) {
-        photos.push({ id: copy.id, data: copy.photo, updatedAt: copy.updatedAt });
-        copy.hasPhoto = true;
-        copy.photo = null;
-      }
-      return copy;
-    }),
+    points: (person.points || []).map((point) =>
+      Object.assign({}, point, { photo: null })
+    ),
   });
 
   return {
@@ -2989,6 +4491,11 @@ async function syncNow(reason = 'change') {
     sync.again = true;
     return;
   }
+  if (cloud.isSignedIn() && !isApprovedRole(currentProfile?.role)) {
+    sync.ready = false;
+    syncGate(currentProfile);
+    return;
+  }
   if (!isOnline()) {
     renderCloudUI();
     return;
@@ -3001,15 +4508,26 @@ async function syncNow(reason = 'change') {
     if (reason === 'start' || reason === 'manual' || reason === 'conflict') {
       const remote = await cloud.pull();
       if (remote && remote.payload) {
-        const merged = attachPhotos(mergeStates(state, remote.payload), remote.photos);
+        const merged = await attachPhotos(mergeStates(state, remote.payload), remote.photos);
         if (remote.rev) sync.baseRev = remote.rev;
-        applyState(merged);
+        await applyState(merged);
+
+        const profile = await refreshProfile();
+        if (profile) {
+          applyProfile(profile);
+          applyProfileDisplayName(profile);
+          if (!isApprovedRole(profile.role)) {
+            sync.ready = false;
+            syncGate(profile);
+            return;
+          }
+        }
       } else if (remote) {
         sync.baseRev = remote.rev || 0;
       }
     }
 
-    const { doc, photos } = cloudDoc();
+    const { doc, photos } = await cloudDoc();
     const result = await cloud.push(doc, photos, sync.baseRev || null);
     sync.baseRev = result.rev;
     clearPending();
@@ -3046,6 +4564,12 @@ function startCloud() {
   if (!cloud || !cloud.isConfigured() || !cloud.isSignedIn()) {
     sync.ready = false;
     renderCloudUI();
+    syncGate();
+    return;
+  }
+  if (!isApprovedRole(currentProfile?.role)) {
+    sync.ready = false;
+    syncGate(currentProfile);
     return;
   }
   sync.ready = true;
@@ -3073,8 +4597,11 @@ function updateClock() {
 /* ---------- Batida rápida no painel ---------- */
 
 function quickPunch() {
+  if (!requireEdit('bater o ponto')) return;
+
   const key = todayKey();
   const time = currentTime();
+  const hadRecord = Boolean(todayPoint());
   let record = todayPoint();
 
   if (!record) {
@@ -3101,7 +4628,7 @@ function quickPunch() {
     }
     record.batidas = [...times, time];
     record.updatedAt = nowIso();
-    record.hasPhoto = Boolean(record.photo || record.hasPhoto);
+    record.hasPhoto = Boolean(getPointPhoto(record));
   }
 
   const day = normalizeCalendarDay(state.me.calendar[key]);
@@ -3112,6 +4639,7 @@ function quickPunch() {
   });
 
   persist();
+  audit('punch_added', { date: key, time, created: !hadRecord });
   renderCards();
   if (!els.reportOverlay.hidden) updateReportMonth();
   toast(`Ponto batido às ${time}.`);
@@ -3131,29 +4659,41 @@ function downloadFile(content, filename, type) {
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-function exportJSON() {
+async function exportJSON() {
+  const photos = {};
+  photoEntries.forEach((entry, id) => {
+    if (entry && entry.data) photos[id] = entry;
+  });
+
   const payload = {
     app: 'gestao-jornada',
     version: STATE_VERSION,
     exportedAt: nowIso(),
     state,
+    photos,
   };
   downloadFile(JSON.stringify(payload, null, 2), `jornada-${todayKey()}.json`, 'application/json');
+  audit('export_json', { format: 'json' });
   toast('Backup exportado com pontos, fotos e calendário.');
 }
 
-function importJSONFile(file) {
+async function importJSONFile(file) {
   if (!file) return;
   const reader = new FileReader();
 
   reader.onerror = () => toast('Não foi possível ler o arquivo.', 'error');
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
       const parsed = JSON.parse(String(reader.result || ''));
       const incoming = parsed && parsed.state ? parsed.state : parsed;
       const merged = mergeStates(state, incoming);
-      applyState(merged);
+      await mergeRemotePhotos(parsed.photos);
+      await applyState(merged);
       persist();
+      audit('data_imported', {
+        version: incoming.version || null,
+        exportedAt: parsed.exportedAt || null,
+      });
       toast('Backup importado e mesclado com os dados atuais.');
     } catch (error) {
       toast('Arquivo inválido. Use um backup exportado pelo próprio app.', 'error', 4200);
@@ -3197,10 +4737,32 @@ function exportCSV() {
     `ponto-${reportView.year}-${pad(reportView.month + 1)}.csv`,
     'text/csv;charset=utf-8'
   );
+  audit('export_csv', {
+    format: 'csv',
+    personId: person.id,
+    month: `${reportView.year}-${pad(reportView.month + 1)}`,
+  });
   toast('Planilha do mês exportada.');
 }
 
 /* ---------- Controles da nuvem ---------- */
+
+async function finishCloudAuth(successMessage) {
+  const profile = await refreshProfile();
+  if (profile) {
+    currentProfile = profile;
+    syncGate(profile);
+    if (isApprovedRole(profile.role)) {
+      if (els.cloudOverlay) els.cloudOverlay.hidden = true;
+      if (successMessage) toast(successMessage, 'success');
+    } else if (els.cloudOverlay) {
+      els.cloudOverlay.hidden = true;
+    }
+    return profile;
+  }
+  if (els.cloudOverlay) els.cloudOverlay.hidden = true;
+  return null;
+}
 
 function showCloudError(message) {
   if (!els.cloudError) return;
@@ -3233,6 +4795,11 @@ if (els.cloudChip) {
   });
 }
 
+if (els.logsButton) els.logsButton.addEventListener('click', openLogs);
+if (els.logsRefresh) els.logsRefresh.addEventListener('click', loadLogs);
+if (els.logsFilter) els.logsFilter.addEventListener('input', renderLogs);
+if (els.logsExport) els.logsExport.addEventListener('click', exportLogs);
+
 if (els.cloudForm) {
   els.cloudForm.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -3254,9 +4821,12 @@ if (els.cloudForm) {
     setCloudBusy(true);
     try {
       await cloud.signIn(email, password);
+      auditAuth('login', { email, via: 'cloud' });
       els.cloudPassword.value = '';
-      startCloud();
-      toast('Conectado ao banco de dados.');
+      hideCloudNotice();
+      if (els.cloudResend) els.cloudResend.hidden = true;
+      const profile = await finishCloudAuth('Conectado ao banco de dados.');
+      if (!profile) showCloudError('Não foi possível confirmar sua conta. Tente novamente.');
     } catch (error) {
       showCloudError(error.message || 'Não foi possível entrar.');
     } finally {
@@ -3276,7 +4846,12 @@ if (els.cloudSignUp) {
 
     const email = els.cloudEmail.value.trim();
     const password = els.cloudPassword.value;
+    const name = els.cloudName.value.trim();
 
+    if (!name || name.length < 2) {
+      showCloudError('Informe seu nome com pelo menos 2 caracteres para criar a conta.');
+      return;
+    }
     if (!email || password.length < 6) {
       showCloudError('Informe o e-mail e uma senha com 6 caracteres ou mais.');
       return;
@@ -3284,14 +4859,22 @@ if (els.cloudSignUp) {
 
     setCloudBusy(true);
     try {
-      const result = await cloud.signUp(email, password);
+      const result = await cloud.signUp(email, password, name);
       els.cloudPassword.value = '';
       if (result.needsConfirmation) {
-        showCloudError('Conta criada. Confirme o e-mail para entrar (ou desligue a confirmação no Supabase).');
+        if (els.cloudResend) els.cloudResend.hidden = false;
+        showCloudNotice(
+          'Conta criada. Confirme o e-mail para ativar o acesso. Se não chegou, clique em “Reenviar e-mail de confirmação”.'
+        );
         toast('Conta criada. Confirme o e-mail para ativar.', 'success', 6000);
       } else {
-        startCloud();
-        toast('Conta criada e conectada ao banco.');
+        auditAuth('login', { email, via: 'signup' });
+        state.me.name = name.slice(0, 48);
+        persist();
+        hideCloudNotice();
+        if (els.cloudResend) els.cloudResend.hidden = true;
+        const profile = await finishCloudAuth('Conta criada e conectada ao banco.');
+        if (!profile) showCloudError('Não foi possível confirmar sua conta. Tente novamente.');
       }
     } catch (error) {
       showCloudError(error.message || 'Não foi possível criar a conta.');
@@ -3305,12 +4888,34 @@ if (els.cloudSyncNow) {
   els.cloudSyncNow.addEventListener('click', () => syncNow('manual'));
 }
 
+if (els.cloudResend) {
+  els.cloudResend.addEventListener('click', async () => {
+    const email = els.cloudEmail.value.trim();
+    if (!email) {
+      showCloudError('Informe o e-mail da conta antes de reenviar.');
+      return;
+    }
+    hideCloudNotice();
+    els.cloudResend.disabled = true;
+    try {
+      await cloud.resendConfirmation(email);
+      showCloudNotice('Solicitei um novo e-mail de confirmação. Verifique a caixa de entrada.');
+    } catch (error) {
+      showCloudError(error.message || 'Não foi possível reenviar o e-mail.');
+    } finally {
+      els.cloudResend.disabled = false;
+    }
+  });
+}
+
 if (els.cloudSignOut) {
   els.cloudSignOut.addEventListener('click', async () => {
     sync.ready = false;
+    currentProfile = null;
     if (cloud) await cloud.signOut();
     renderCloudUI();
-    renderCards();
+    syncGate(null);
+    if (els.cloudOverlay) els.cloudOverlay.hidden = true;
     toast('Você saiu da conta. Os dados continuam neste aparelho.', 'success', 4200);
   });
 }
@@ -3340,18 +4945,185 @@ if (els.dashboardBody) {
   });
 }
 
+if (els.authForm) {
+  let authMode = 'login';
+
+  function setAuthMode(mode) {
+    authMode = mode;
+    const signup = mode === 'signup';
+    if (els.authNameField) els.authNameField.hidden = !signup;
+    if (els.authSubmit) els.authSubmit.textContent = signup ? 'Criar conta' : 'Entrar';
+    if (els.authToggle) els.authToggle.textContent = signup ? 'Já tenho conta' : 'Criar conta';
+    if (els.authResend) els.authResend.hidden = true;
+    hideAuthMessages();
+  }
+
+  if (els.authToggle) {
+    els.authToggle.addEventListener('click', () => {
+      setAuthMode(authMode === 'login' ? 'signup' : 'login');
+    });
+  }
+
+  els.authForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    hideAuthMessages();
+
+    if (!cloud || !cloud.isConfigured()) {
+      showAuthError('Banco não configurado. Preencha o config.js ou use o deploy do GitHub Actions.');
+      return;
+    }
+
+    const email = els.authEmail.value.trim();
+    const password = els.authPassword.value;
+    const name = (els.authName && els.authName.value ? els.authName.value : '').trim();
+
+    if (!email || password.length < 6) {
+      showAuthError('Informe o e-mail e uma senha com 6 caracteres ou mais.');
+      return;
+    }
+    if (authMode === 'signup' && name.length < 2) {
+      showAuthError('Informe seu nome com pelo menos 2 caracteres para criar a conta.');
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      if (authMode === 'login') {
+        await cloud.signIn(email, password);
+        auditAuth('login', { email, via: 'gate' });
+      } else {
+        const result = await cloud.signUp(email, password, name);
+        if (result.needsConfirmation) {
+          if (els.authResend) els.authResend.hidden = false;
+          showAuthNotice(
+            'Conta criada. Confirme o e-mail para ativar o acesso. Se não chegou, clique em “Reenviar confirmação”.'
+          );
+          if (els.authPassword) els.authPassword.value = '';
+          return;
+        }
+        auditAuth('login', { email, via: 'signup' });
+      }
+
+      const profile = await finishCloudAuth(null);
+      if (!profile) showAuthError('Não foi possível confirmar sua conta. Tente novamente.');
+      if (els.authPassword) els.authPassword.value = '';
+    } catch (error) {
+      showAuthError(error.message || 'Não foi possível entrar.');
+    } finally {
+      setAuthBusy(false);
+    }
+  });
+
+  if (els.authResend) {
+    els.authResend.addEventListener('click', async () => {
+      const email = els.authEmail.value.trim();
+      if (!email) {
+        showAuthError('Informe o e-mail antes de reenviar.');
+        return;
+      }
+      hideAuthMessages();
+      els.authResend.disabled = true;
+      try {
+        await cloud.resendConfirmation(email);
+        showAuthNotice('Solicitei um novo e-mail de confirmação. Verifique a caixa de entrada.');
+      } catch (error) {
+        showAuthError(error.message || 'Não foi possível reenviar o e-mail.');
+      } finally {
+        els.authResend.disabled = false;
+      }
+    });
+  }
+}
+
+async function refreshGate() {
+  hideAuthMessages();
+  setAuthBusy(true);
+  try {
+    const profile = await refreshProfile();
+    if (profile) {
+      currentProfile = profile;
+      syncGate(profile);
+      if (isApprovedRole(profile.role)) toast('Painel liberado.', 'success');
+      else showAuthNotice('Ainda aguardando aprovação.');
+    } else {
+      showAuthError('Não foi possível verificar sua aprovação. Tente novamente.');
+    }
+  } catch (error) {
+    showAuthError('Não foi possível verificar sua aprovação. Tente novamente.');
+  } finally {
+    setAuthBusy(false);
+  }
+}
+
+async function gateSignOut() {
+  setAuthBusy(true);
+  try {
+    sync.ready = false;
+    currentProfile = null;
+    if (cloud) await cloud.signOut();
+    syncGate(null);
+    toast('Você saiu da conta.', 'success', 3500);
+  } finally {
+    setAuthBusy(false);
+  }
+}
+
+if (els.authRefresh) els.authRefresh.addEventListener('click', refreshGate);
+if (els.authRetry) els.authRetry.addEventListener('click', refreshGate);
+if (els.authContinue) els.authContinue.addEventListener('click', () => {
+  hideAuthMessages();
+  refreshGate();
+});
+if (els.authSignOutGate) els.authSignOutGate.addEventListener('click', gateSignOut);
+if (els.authSignOutError) els.authSignOutError.addEventListener('click', gateSignOut);
+
+async function pollApproval() {
+  if (!cloud || !cloud.isConfigured() || !cloud.isSignedIn()) return;
+  if (currentProfile?.role !== 'pending') return;
+  try {
+    const profile = await refreshProfile();
+    if (profile && profile.role !== 'pending') {
+      currentProfile = profile;
+      syncGate(profile);
+      toast('Sua conta foi aprovada. Painel liberado.', 'success', 5200);
+    }
+  } catch (error) {
+    /* tenta de novo no próximo ciclo */
+  }
+}
+
 function boot() {
   els.footYear.textContent = String(new Date().getFullYear());
   updateClock();
   window.setInterval(updateClock, 15000);
   pruneTombstones();
-  renderCards();
-  renderCloudUI();
+
+  // Primeira tela: login/aguardando aprovação. O shell só aparece com cargo aprovado.
+  if (els.appShell) els.appShell.hidden = true;
+  if (els.authGate) els.authGate.hidden = false;
 
   if (cloud) {
-    cloud.onStatus(() => renderCloudUI());
-    if (cloud.isConfigured() && cloud.isSignedIn()) startCloud();
+    cloud.onStatus(() => {
+      renderCloudUI();
+      if (!cloud.isConfigured() || !cloud.isSignedIn()) {
+        currentProfile = null;
+        syncGate(null);
+      }
+    });
+
+    if (cloud.isConfigured()) {
+      // A primeira tela é sempre a entrada. Se já há sessão, o formulário
+      // vem com o e-mail preenchido e o botão "Continuar como ..." para
+      // liberar sem redigitar a senha; caso contrário, é preciso entrar.
+      setAuthView('login');
+    } else {
+      setAuthView('config');
+    }
+  } else {
+    setAuthView('config');
   }
+
+  window.setInterval(pollApproval, 20000);
 
   window.addEventListener('online', () => {
     renderCloudUI();
@@ -3363,10 +5135,79 @@ function boot() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
     updateClock();
-    renderCards();
     if (sync.ready) syncNow('manual');
   });
 }
+
+/* ---------- Registro de interações na interface ---------- */
+// Clique em controles e troca de select/checkbox são eventos de interface.
+// As ações de dados (ponto, conferente, calendário, exportação) também são
+// registradas nos pontos específicos do código. Falhas de log não bloqueiam nada.
+let lastUiLog = 0;
+
+document.addEventListener(
+  'click',
+  (event) => {
+    const target =
+      event.target instanceof Element
+        ? event.target.closest('button, a[href], [role="button"], .cal-day')
+        : null;
+    if (!target) return;
+    if (target.closest('#authGate') || target.closest('#logsOverlay')) return;
+    if (target.disabled || target.closest('[disabled]')) return;
+    if (target.closest('input, textarea, select')) return;
+
+    const label =
+      target.dataset.logLabel ||
+      target.dataset.action ||
+      target.id ||
+      (target.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (!label) return;
+
+    const now = Date.now();
+    if (now - lastUiLog < 120) return;
+    lastUiLog = now;
+
+    audit('ui_click', {
+      label,
+      target: target.tagName.toLowerCase(),
+      action: target.dataset.action || null,
+      panel: target.closest('.overlay')?.id || null,
+    }, 'interface');
+  },
+  true
+);
+
+document.addEventListener(
+  'change',
+  (event) => {
+    const target = event.target;
+    const isSelect = target instanceof HTMLSelectElement;
+    const isToggle =
+      target instanceof HTMLInputElement &&
+      (target.type === 'checkbox' || target.type === 'radio');
+    if (!isSelect && !isToggle) return;
+    if (target.closest('#authGate') || target.closest('#logsOverlay')) return;
+    if (target.dataset.memberRole) return;
+
+    const label =
+      target.dataset.logLabel ||
+      target.id ||
+      target.name ||
+      (target.closest('label')?.textContent || '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 80);
+    if (!label) return;
+
+    audit('ui_change', {
+      label,
+      name: target.name || target.id,
+      value: target.value,
+    }, 'interface');
+  },
+  true
+);
 
 boot();
 

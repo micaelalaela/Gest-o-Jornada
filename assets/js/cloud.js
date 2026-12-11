@@ -233,10 +233,19 @@
     return session.user;
   }
 
-  async function signUp(email, password) {
+  async function signUp(email, password, displayName) {
     const data = await apiFetch('/auth/v1/signup', {
       method: 'POST',
-      body: { email, password },
+      body: {
+        email,
+        password,
+        options: {
+          emailRedirectTo: `${window.location.origin}${window.location.pathname}`,
+          data: {
+            full_name: String(displayName || '').trim().slice(0, 80),
+          },
+        },
+      },
     });
 
     if (data && data.access_token) {
@@ -245,7 +254,7 @@
     }
 
     if (data && data.user && !data.access_token) {
-      return { needsConfirmation: true, user: { id: data.user.id, email } };
+      return { needsConfirmation: true, user: { id: data.user.id, email }, email };
     }
 
     throw new Error('Não foi possível criar a conta. Tente outro e-mail.');
@@ -335,7 +344,7 @@
         updated_at: item.updatedAt || new Date().toISOString(),
       }));
 
-      await apiFetch(`/rest/v1/${PHOTOS_TABLE}?on_conflict=id`, {
+      await apiFetch(`/rest/v1/${PHOTOS_TABLE}?on_conflict=id,user_id`, {
         method: 'POST',
         token,
         headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
@@ -410,6 +419,110 @@
     return { rev: nextRev, updatedAt: now };
   }
 
+  /* ---------- Perfis e cargos ---------- */
+
+  async function fetchProfile() {
+    if (!isConfigured()) return null;
+    if (!isSignedIn()) return null;
+    const token = await getToken();
+    if (!token) return null;
+    const rows = await apiFetch(
+      `/rest/v1/profiles?select=*&id=eq.${encodeURIComponent(session.user.id)}`,
+      { token }
+    );
+    const row = Array.isArray(rows) ? rows[0] : null;
+    return row || null;
+  }
+
+  async function ensureProfile() {
+    if (!isConfigured()) return null;
+    if (!isSignedIn()) return null;
+    const token = await getToken();
+    if (!token) return null;
+    const data = await apiFetch('/rest/v1/rpc/ensure_my_profile', {
+      method: 'POST',
+      token,
+      body: {},
+    });
+    const row = Array.isArray(data) ? data[0] : data;
+    return row || null;
+  }
+
+  async function listProfiles() {
+    if (!isConfigured() || !isSignedIn()) return [];
+    const token = await getToken();
+    if (!token) return [];
+    const rows = await apiFetch(
+      '/rest/v1/profiles?select=id,email,display_name,role,created_at,email_confirmed_at&order=created_at.asc',
+      { token }
+    );
+    return Array.isArray(rows) ? rows : [];
+  }
+
+  async function setMemberRole(userId, role) {
+    if (!isConfigured() || !isSignedIn()) throw new Error('Entre na conta para alterar cargos.');
+    const token = await getToken();
+    if (!token) throw new Error('Sessão expirada. Entre novamente.');
+    await apiFetch('/rest/v1/rpc/set_member_role', {
+      method: 'POST',
+      token,
+      body: { target: userId, new_role: role },
+    });
+  }
+
+  async function resendConfirmation(email) {
+    if (!isConfigured()) throw new Error('Banco de dados não configurado.');
+    const token = await getToken();
+    if (!token) throw new Error('Sessão expirada. Entre novamente.');
+    await apiFetch('/auth/v1/resend', {
+      method: 'POST',
+      token,
+      body: { type: 'signup', email: String(email || '').trim() },
+    });
+  }
+
+  /* ---------- Auditoria ---------- */
+  // Grava um evento no log append-only. Falhas de log nunca devem bloquear
+  // a ação do usuário: o app segue, o evento fica apenas fora do registro.
+  async function logEvent(action, details, category = 'app', actor = null) {
+    if (!isConfigured()) return null;
+    const user = actor || (isSignedIn() ? getUser() : null);
+    if (!user || !user.id) return null;
+    const token = await getToken();
+    if (!token) return null;
+
+    try {
+      return await apiFetch('/rest/v1/audit_logs', {
+        method: 'POST',
+        token,
+        headers: { Prefer: 'return=minimal' },
+        body: {
+          user_id: user.id,
+          user_email: user.email || (actor && actor.email) || '',
+          action: String(action || 'event').slice(0, 80),
+          category: String(category || 'app').slice(0, 40),
+          details: details && typeof details === 'object' ? details : {},
+          user_agent: (navigator.userAgent || '').slice(0, 400),
+        },
+      });
+    } catch (error) {
+      console.warn('Falha ao gravar log:', error.message || error);
+      return null;
+    }
+  }
+
+  async function listLogs(limit = 300) {
+    if (!isConfigured() || !isSignedIn()) throw new Error('Entre na conta para ver os logs.');
+    const token = await getToken();
+    if (!token) throw new Error('Sessão expirada. Entre novamente.');
+    const safeLimit = Math.max(1, Math.min(1000, Number(limit) || 300));
+    const rows = await apiFetch(
+      `/rest/v1/audit_logs?select=id,created_at,user_id,user_email,action,category,details&order=created_at.desc&limit=${safeLimit}`,
+      { token }
+    );
+    return Array.isArray(rows) ? rows : [];
+  }
+
   window.JornadaCloud = {
     isConfigured,
     isSignedIn,
@@ -425,5 +538,12 @@
     getError,
     setStatus,
     hasPendingSession: () => Boolean(readSession()),
+    fetchProfile,
+    ensureProfile,
+    listProfiles,
+    setMemberRole,
+    resendConfirmation,
+    logEvent,
+    listLogs,
   };
 })();
